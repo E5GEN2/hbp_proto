@@ -3,10 +3,10 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { ClientTopbar } from '@/components/client/Topbar';
-import { money } from '@/lib/money';
-import { fmtAdminStamp } from '@/lib/date';
+import { fmtAdminStamp, fmtDayMonth } from '@/lib/date';
 import { PaymentMethodsPanel } from '@/components/client/PaymentMethods';
 import { npInvoiceUrl } from '@/lib/nowpayments';
+import { billingRowView } from '@/lib/billing-rows';
 
 // Type-column primary label. Mirrors canon `paymentDescription`. Owner
 // revision 2026-08-04: an ORDER payment drops the generic word "Payment" and
@@ -196,15 +196,26 @@ export default async function BillingPage(props: { searchParams: Promise<{ tab?:
                       </thead>
                       <tbody>
                         {filtered.map(p => {
-                          const refunded = p.status === 'REFUNDED';
+                          // Refund rows show the refunded part, not the whole
+                          // payment (audit CLI-01) — see billing-rows.ts.
+                          const view = billingRowView({
+                            status: p.status, gross: Number(p.gross),
+                            refundedAmount: p.refundedAmount == null ? null : Number(p.refundedAmount),
+                            createdAt: p.createdAt, refundedAt: p.refundedAt,
+                          });
                           const desc = txDescription({ status: p.status, kind: p.kind, method: p.method });
                           const method = shortMethod(p.method);
-                          const signed = (refunded ? '+ ' : '') + money(Number(p.gross));
                           return (
                             <tr key={p.id}>
                               <td className="col-id mono">{p.id}</td>
-                              <td className={`col-num mono ${refunded ? 'positive' : ''}`}>{signed}</td>
-                              <td className="col-date mono">{fmtAdminStamp(p.createdAt)}</td>
+                              <td className={`col-num mono ${view.positive ? 'positive' : ''}`}>
+                                {view.amount}
+                                {view.amountNote && <div className="tx-sub">{view.amountNote}</div>}
+                              </td>
+                              <td className="col-date mono">
+                                {fmtAdminStamp(p.createdAt)}
+                                {view.refundedAt && <div className="tx-sub">refunded {fmtDayMonth(view.refundedAt)}</div>}
+                              </td>
                               <td className="col-text">
                                 <div className="tx-type">{desc}</div>
                                 {/* Order rows now show the method AS the type,

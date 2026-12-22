@@ -5,6 +5,7 @@ import * as A from '@/lib/ui-actions/admin-actions';
 import { useToast } from '@/components/ui/Toast';
 import { money } from '@/lib/money';
 import { ConfirmAction } from '@/components/ui/ConfirmAction';
+import { RELEASE_PROXY_COPY } from '@/lib/proxy-copy';
 import { ReplaceProxyModal } from './modals/ReplaceProxyModal';
 import { MarkPaidModal } from './modals/MarkPaidModal';
 import { RefundModal, CompleteRefundModal } from './modals/RefundModal';
@@ -304,12 +305,8 @@ export function ReleaseProxyButton({ proxyId }: { proxyId: string }) {
         open={open} onClose={() => setOpen(false)}
         title="Release proxy"
         entityLabel={`Proxy · ${proxyId}`}
-        message="The proxy returns to the available pool. Any current assignment is closed."
-        impact={[
-          'Active assignment closed with reason "admin-release"',
-          'Proxy status → RELEASED',
-          'Order may need re-assignment if it was active',
-        ]}
+        message={RELEASE_PROXY_COPY.single}
+        impact={RELEASE_PROXY_COPY.impact}
         confirmLabel="Release"
         confirmTone="danger"
         onConfirm={async () => {

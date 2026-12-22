@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
 import { ConfirmAction } from '@/components/ui/ConfirmAction';
+import { RELEASE_PROXY_COPY } from '@/lib/proxy-copy';
 import { fmtAdminStamp } from '@/lib/date';
 import { releaseProxyAction, markProxyFaultyAction, returnProxyToPoolAction, markProxyHealthyAction } from '@/lib/ui-actions/admin-actions';
 import { ReplaceProxyModal } from './modals/ReplaceProxyModal';
@@ -166,8 +167,8 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
       <ConfirmAction
         open={confirm === 'release'} onClose={() => setConfirm(null)}
         title={`Release ${selected.size} ${selected.size === 1 ? 'proxy' : 'proxies'}`}
-        message="The selected proxies return to the available pool. Any current assignment is closed."
-        impact={['Status → AVAILABLE', 'Active assignments closed with security-reset markers', 'Orders may need re-assignment']}
+        message={RELEASE_PROXY_COPY.bulk}
+        impact={RELEASE_PROXY_COPY.impact}
         confirmLabel="Release" confirmTone="danger"
         onConfirm={async () => { await bulkRun(releaseProxyAction, 'Released'); setConfirm(null); }}
       />

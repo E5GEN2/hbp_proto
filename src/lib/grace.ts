@@ -1,7 +1,7 @@
 // Grace period is a CLIENT attribute (owner decision 2026-08-12), not a plan
 // attribute. It resolves as a cascade:
 //   1. user.graceHoursOverride   — per-client override (Edit client), if set
-//   2. Settings → Grace per-tier — admin-tunable VIP/Pro/Standard hours
+//   2. Settings → Orders & renewals, grace per tier — admin-tunable VIP/Pro/Standard hours
 //   3. tier fallback default     — the constants below
 // Grace is the window after an order's expiry during which its proxies keep
 // working and it can still be renewed contiguously; past it, the order is done

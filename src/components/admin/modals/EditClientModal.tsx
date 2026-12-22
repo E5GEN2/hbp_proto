@@ -91,10 +91,10 @@ export function EditClientModal({
         <Field label="Preferred region">
           <FormSelect value={form.preferredRegion ?? ''} onChange={v => setForm({ ...form, preferredRegion: v || null })} placeholder={null} options={[{ value: '', label: '— None —' }, ...regions.map(r => ({ value: r }))]} />
         </Field>
-        <Field label="Pre-renewal reminder (hours)" tip="Per-client override — wins over the plan value and the global default (Settings → Grace Rules). Blank = inherit. 0 = reminders off for this client.">
+        <Field label="Pre-renewal reminder (hours)" tip="Per-client override — wins over the plan value and the global default (Settings → Orders & renewals). Blank = inherit. 0 = reminders off for this client.">
           <input className="form-input" type="number" min={0} max={720} placeholder="plan / global default" value={form.preRenewalReminderHours ?? ''} onChange={e => setForm({ ...form, preRenewalReminderHours: e.target.value === '' ? null : parseInt(e.target.value, 10) })} />
         </Field>
-        <Field label="Grace override (hours)" tip="Grace after expiry for THIS client, in hours — proxies keep working and the order stays renewable during it. Blank = tier default (VIP / Pro / Standard, set in Settings → Grace).">
+        <Field label="Grace override (hours)" tip="Grace after expiry for THIS client, in hours — proxies keep working and the order stays renewable during it. Blank = tier default (VIP / Pro / Standard, set in Settings → Orders & renewals).">
           <input className="form-input" type="number" min={0} max={720} placeholder="tier default" value={form.graceHoursOverride ?? ''} onChange={e => setForm({ ...form, graceHoursOverride: e.target.value === '' ? null : parseInt(e.target.value, 10) })} />
         </Field>
       </Grid>

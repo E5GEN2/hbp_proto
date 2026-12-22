@@ -73,7 +73,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Crypto payments are temporarily unavailable — use balance or contact support.' }, { status: 400 });
   }
 
-  // Admin provider toggles (Settings → Payment Providers) gate NEW charges,
+  // Admin provider toggles (Settings → Payments) gate NEW charges,
   // renewals included; balance is internal and always available (audit B-4).
   const providers = await enabledProviders();
   if (paymentMethod === 'card' && !providers.stripe) {

@@ -46,7 +46,7 @@ export default async function AdminClientDetail(props: { params: Promise<{ id: s
   const regions = catalogItems.filter(i => i.kind === 'REGION').map(i => i.value);
 
   // Effective grace for the preferences panel: per-client override or the
-  // client's tier default (Settings → Grace / lib/grace.ts).
+  // client's tier default (Settings → Orders & renewals / lib/grace.ts).
   const tierGrace = await loadTierGraceHours();
   const effGrace = effectiveGraceHours(c, tierGrace);
   const graceIsOverride = c.graceHoursOverride != null;

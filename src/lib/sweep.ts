@@ -3,7 +3,7 @@ import { fmtDate } from './date';
 import { attemptAutoRenew } from './auto-renew';
 import { sendEmail, autoRenewedEmail, autoRenewFailedGraceEmail, autoRenewFailedExpiredEmail, renewalReminderEmail, incidentEmail } from './email';
 import { sendTelegram } from './telegram';
-import { autoBackfillEnabled } from './runtime-flags';
+import { autoBackfillEnabled, autoReleaseEnabled } from './runtime-flags';
 import { backfillOrderProxies, refreshProvisionException } from './transitions';
 import { failAwaitingPayment } from './settle-payment';
 import { reconcileCryptoPayments } from './np-reconcile';
@@ -75,13 +75,6 @@ export type SweepResult = {
   dutiesCleared: number;
   skipped?: boolean;
 };
-
-// Default matches the seed (`autoReleaseAfterGrace: true`) when the flag row
-// is absent. Admin can disable it for custom contracts (Settings → Flags).
-async function autoReleaseEnabled(): Promise<boolean> {
-  const row = await prisma.systemSetting.findUnique({ where: { key: 'autoReleaseAfterGrace' } });
-  return row ? row.value === true : true;
-}
 
 async function notify(userId: string, title: string, kind: 'INFO' | 'WARNING' | 'SUCCESS', link: string) {
   await prisma.notification.create({

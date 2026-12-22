@@ -52,7 +52,7 @@ Pay, but fewer than `qty` `AVAILABLE+HEALTHY` proxies exist.
 - Order → `PROVISIONING`; `exception = PAID_NOT_PROVISIONED`; live < qty → **deficit**.
 - Admin: dashboard/bell **«Paid orders missing proxies»** (+1); Orders **⚠ Missing proxies** tab lists it. Order badge = Paid, not provisioned.
 - Client: order shows "provisioning"; the missing proxies simply aren't there yet.
-- **Next action:** admin assigns manually (Order → Assign), or **auto-backfill** (Settings → Flags) tops it up from the pool on the next sweep. When live == qty → order `ACTIVE`, exception clears, deficit clears.
+- **Next action:** admin assigns manually (Order → Assign), or **auto-backfill** (Settings → Orders & renewals) tops it up from the pool on the next sweep. When live == qty → order `ACTIVE`, exception clears, deficit clears.
 
 ### 3. Proxy faulty · auto-replace ON, candidate available
 Mark faulty with auto-replace, and an `AVAILABLE+HEALTHY` proxy exists in the pool.
@@ -97,7 +97,7 @@ Mark faulty with auto-replace, and an `AVAILABLE+HEALTHY` proxy exists in the po
 - Order → `SUSPENDED`; proxies reserved (stay `ASSIGNED`), but **hidden from the client portal** (access withdrawn). Maintenance on such a proxy does not notify the client.
 - Suspend is for **live disputes** (a reversible pause), **not for ending an expired order**: a suspended order is invisible to the sweep (it walks `ACTIVE`/`EXPIRED` only), so its proxy would stay bound forever with no security reset. A past-due suspended order gets **End order now** (§7: → `EXPIRED`, proxies released) — never Suspend → Cancel, which shows the client the wrong status.
 
-### 11. Auto-backfill (Settings → Flags: "Auto-fill under-provisioned orders from pool")
+### 11. Auto-backfill (Settings → Orders & renewals: "Auto-fill orders from the pool")
 - When ON, each sweep tops up every deficit order — `ACTIVE` **and** `PROVISIONING` — from `AVAILABLE+HEALTHY` pool proxies (pool-first). **Zero-proxy orders are served first** (a client with nothing beats topping 4/5 up), then oldest-first. FAULTY proxies are never auto-touched — a slot held by a faulty proxy stays with it for heal-in-place; that deficit resolves via **Replace / Mark healthy**, not backfill. When OFF (default), deficits wait for manual Assign/Replace.
 - A `PROVISIONING` order that reaches full quota **activates**: status → `ACTIVE`, the term clock starts at activation (same contract as manual Assign), client gets «Order activated — N proxies ready».
 

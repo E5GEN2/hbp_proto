@@ -700,21 +700,6 @@ table.dt { table-layout: fixed; }
 }
 .theme-admin .tab.emphasis.active::after { background: var(--warning); }
 
-/* Settings grew an 11th tab (Announcements) over canon's 10 — at canon
-   padding the single-line row is 1246px vs 1170px available @1440, so flex
-   used to shrink the tabs and wrap their labels to two lines. Keep labels on
-   one line (nowrap), tighten inter-tab padding 14→10px so all 11 tabs fit the
-   canonical 1440 width (1158px), and let the bar scroll horizontally (hidden
-   scrollbar) as the fallback for narrower viewports. Scoped to #settingsTabs
-   only; every other admin tab bar keeps exact canon geometry. */
-.theme-admin #settingsTabs { overflow-x: auto; scrollbar-width: none; }
-.theme-admin #settingsTabs::-webkit-scrollbar { display: none; }
-.theme-admin #settingsTabs .tab { white-space: nowrap; padding: 0 10px; }
-/* overflow-x:auto clips at the content edge — the active underline normally
-   hangs 1px below it (bottom:-1px over the bar's border); lift it inside.
-   Inset matches the tightened 10px padding. */
-.theme-admin #settingsTabs .tab.active::after { bottom: 0; left: 10px; right: 10px; }
-
 /* Renewals split tab-bar (canon .tabs-split) — grouped windows separated by
    thin dividers. The element carries .tabs too, so the .theme-admin .tabs/.tab
    geometry (20px inset · 57px · stretch · ::after underline) still applies. */
@@ -1993,7 +1978,6 @@ table.dt th.col-chk, table.dt th.col-id, table.dt th.col-num, table.dt th.col-da
    fat default OS scrollbar. Apply the canon bar to every scroll surface inside
    both app shells AND to <html> — the shells are minHeight:100vh, so the PAGE
    scroll container is the document itself, outside both shells.
-   #settingsTabs keeps its own hidden-scrollbar rule (ID specificity wins).
    WEBKIT-ONLY on purpose: in Chrome 121+ a non-auto standard scrollbar-width/
    scrollbar-color DISABLES all ::-webkit-scrollbar styling, which would break
    the canon 6px look here and on the existing .dt-scroll tables — so the
@@ -2484,6 +2468,42 @@ html:has(.theme-admin) { --border: #353c4f; }
 }
 .settings-meta strong { color: var(--text-secondary); font-weight: 600; }
 .settings-meta .dot { width: 4px; height: 4px; border-radius: 50%; background: var(--border-strong); }
+
+/* Settings blocks (2026-12 rework): every tab is a stack of .settings-block
+   sections built from the shared kit (components/admin/settings/SettingsKit).
+   A block = title (+ optional state chip) + one outcome sentence + rows. */
+.settings-block { padding: 20px; border-bottom: 1px solid var(--border-subtle); }
+.settings-block:last-child { border-bottom: 0; }
+.settings-block-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.settings-block-head .settings-section-title { margin-bottom: 0; }
+.settings-block .settings-section-desc { max-width: 720px; }
+.settings-block .form-grid.settings-fields { padding: 0; gap: 12px 14px; }
+.settings-block .catalog-grid { padding: 0; }
+/* A table inside a block runs edge to edge: drop the card chrome the base
+   .table-wrap carries (the .panel > .table-wrap flattening does not reach a
+   nested wrap). */
+.settings-block .table-wrap { margin: 0 -20px -20px; border: 0; border-top: 1px solid var(--border-subtle); border-radius: 0; background: transparent; overflow-x: auto; overflow-y: hidden; }
+.setting-field-hint { display: block; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+.setting-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  padding: 12px 0; border-top: 1px solid var(--border-subtle);
+}
+.setting-row:first-of-type { border-top: 0; padding-top: 0; }
+.settings-section-desc + .setting-row { border-top: 0; padding-top: 0; }
+.setting-row + .form-grid.settings-fields { padding-top: 14px; border-top: 1px solid var(--border-subtle); }
+.setting-row-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.setting-row-label { font-size: 13px; font-weight: 550; color: var(--text); }
+.setting-row-desc { font-size: 12px; line-height: 1.5; color: var(--muted); max-width: 640px; }
+.setting-row-control { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; text-align: right; }
+.settings-savebar {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-subtle);
+}
+/* The switch is a real <button role="switch"> now: reset button chrome, keep
+   the .toggle-v2 look, show focus and the disabled (saving) state. */
+button.toggle-v2 { padding: 0; font: inherit; appearance: none; -webkit-appearance: none; cursor: pointer; }
+button.toggle-v2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 
 .subsection-title { font-size: 13px; font-weight: 650; color: var(--text); letter-spacing: 0; margin-bottom: 4px; }
 

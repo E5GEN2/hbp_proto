@@ -12,13 +12,13 @@ export function mockPaymentsAllowed() {
   return process.env.ALLOW_MOCK_PAYMENTS === 'true';
 }
 
-// Settings → System Flags → "Freeze new orders" (SystemSetting key 'freezeNewOrders').
+// Settings → Orders & renewals → "Freeze new orders" (SystemSetting key 'freezeNewOrders').
 export async function newOrdersFrozen() {
   const row = await prisma.systemSetting.findUnique({ where: { key: 'freezeNewOrders' } });
   return row?.value === true;
 }
 
-// Settings → System Flags → "Auto-fill orders from pool" (key
+// Settings → Orders & renewals → "Auto-fill orders from the pool" (key
 // 'systemAutoProvisionOnPayment'). Master switch for the sweep's auto-backfill
 // of under-provisioned orders. OFF by default (opt-in) — turning it on lets the
 // system draw AVAILABLE proxies into deficit orders without an admin, and it
@@ -28,7 +28,16 @@ export async function autoBackfillEnabled() {
   return row?.value === true;
 }
 
-// Settings → Payment Providers (SystemSetting key 'providers', shape
+// Settings → Orders & renewals → "Release proxies when grace ends" (key
+// 'autoReleaseAfterGrace'). ON when the row is absent — the seed default, and
+// the same value the Settings form shows for a missing row
+// (SYSTEM_SWITCHES.autoReleaseAfterGrace.whenRowMissing).
+export async function autoReleaseEnabled(): Promise<boolean> {
+  const row = await prisma.systemSetting.findUnique({ where: { key: 'autoReleaseAfterGrace' } });
+  return row ? row.value === true : true;
+}
+
+// Settings → Payments (SystemSetting key 'providers', shape
 // { stripe: {enabled}, crypto: {enabled}, … }). A provider that was never
 // configured counts as ENABLED — these methods were always offered, so only
 // an explicit admin toggle-off removes them from checkout/deposits. In-flight

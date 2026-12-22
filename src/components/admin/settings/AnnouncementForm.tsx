@@ -1,10 +1,11 @@
 'use client';
 import { FormSelect } from '@/components/ui/FormSelect';
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
 import { saveAnnouncementAction } from '@/lib/ui-actions/settings-actions';
 import type { Announcement, AnnouncementVariant } from '@/lib/announcement';
+import { SettingsSection, SwitchRow, SaveBar } from './SettingsKit';
 
 const PREVIEW_COLOR: Record<AnnouncementVariant, string> = {
   promo: 'rgb(94, 120, 166)',
@@ -12,45 +13,48 @@ const PREVIEW_COLOR: Record<AnnouncementVariant, string> = {
   warning: '#856330',
 };
 
-// Admin control for the marketing site's top promo (the nav announcement on /marketing).
-// Single editable banner + on/off; persisted to SystemSetting via saveAnnouncementAction.
+// The one promo line in the public site's navigation. Edited as a draft: the
+// switch, style, text and link are saved together with the Save bar.
 export function AnnouncementForm({ initial }: { initial: Announcement }) {
   const router = useRouter();
   const toast = useToast();
   const [s, setS] = useState<Announcement>(initial);
+  // After a save the server sends the stored value; show it.
+  // Keyed on the values — the page passes a new object on every refresh.
+  const { enabled: iE, text: iT, href: iH, variant: iV } = initial;
+  useEffect(() => { setS({ enabled: iE, text: iT, href: iH, variant: iV }); }, [iE, iT, iH, iV]);
   const [pending, start] = useTransition();
-  const dirty = JSON.stringify(s) !== JSON.stringify(initial);
+  const dirty = (['enabled', 'text', 'href', 'variant'] as const).some(k => s[k] !== initial[k]);
 
   function save() {
     start(async () => {
       try {
         await saveAnnouncementAction(s);
-        toast(
-          'Announcement saved',
-          s.enabled && s.text.trim() ? 'Live on the marketing site' : 'Hidden from the marketing site',
-          'success',
-        );
+        toast('Saved', s.enabled && s.text.trim() ? 'The banner is live on the public site' : 'The banner is hidden', 'success');
         router.refresh();
       } catch (e: any) {
-        toast('Save failed', e.message, 'warning');
+        toast('Not saved', e.message, 'warning');
       }
     });
   }
 
-  return (
-    <div className="form-grid cols-2">
-      <div className="form-field full"><div className="subsection-title">Marketing site promo</div></div>
+  const hiddenBecauseEmpty = s.enabled && !s.text.trim();
+  // The chip states what visitors see NOW (the stored value), not the draft.
+  const live = initial.enabled && !!initial.text.trim();
 
-      <div className="form-field">
-        <label className="hstack">
-          <span
-            className={`toggle-v2 ${s.enabled ? 'on' : ''}`}
-            style={{ cursor: pending ? 'wait' : 'pointer' }}
-            onClick={() => setS({ ...s, enabled: !s.enabled })}
-          />
-          <span style={{ color: 'var(--text)' }}>Show promo in the site nav</span>
-        </label>
-      </div>
+  return (
+    <SettingsSection
+      title="Public site banner"
+      desc="One promo line in the navigation of the public site. Visitors see a saved change on their next page load."
+    >
+      <SwitchRow
+        label="Show the banner"
+        desc={hiddenBecauseEmpty ? 'Switched on, but the message is empty — nothing is shown.' : 'Off = the banner is hidden; the text below is kept.'}
+        checked={s.enabled} disabled={pending}
+        state={<span className={`chip ${live ? 'active' : 'muted'}`}>{live ? 'Shown on the site' : 'Hidden on the site'}{dirty ? ' · not saved' : ''}</span>}
+        onChange={next => setS({ ...s, enabled: next })}
+      />
+      <div className="form-grid cols-2 settings-fields">
       <div className="form-field">
         <div className="form-label">Style</div>
         <FormSelect
@@ -76,7 +80,7 @@ export function AnnouncementForm({ initial }: { initial: Announcement }) {
         />
       </div>
       <div className="form-field full">
-        <div className="form-label">Link <span className="muted">(optional — e.g. #plans or /checkout?duration=90)</span></div>
+        <div className="form-label">Link <span className="muted" style={{ textTransform: 'none', letterSpacing: 'normal' }}>(optional — for example #plans or /checkout?duration=90)</span></div>
         <input
           className="form-input"
           value={s.href}
@@ -90,22 +94,21 @@ export function AnnouncementForm({ initial }: { initial: Announcement }) {
         <div className="form-label">Preview</div>
         <div style={{ display: 'flex', alignItems: 'center', minHeight: 28 }}>
           {s.enabled && s.text.trim() ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
+            // Drawn on a light chip like the public site's nav, so the site
+            // colours are judged on the site's background, not the dark admin one.
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: 13, background: '#F7F5EF', padding: '5px 12px', borderRadius: 6 }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: PREVIEW_COLOR[s.variant] }} />
               <b style={{ color: PREVIEW_COLOR[s.variant], fontWeight: 600 }}>{s.text}</b>
-              <span style={{ color: 'var(--muted)' }}>→</span>
+              <span style={{ color: '#8A8F98' }}>→</span>
             </span>
           ) : (
-            <span className="muted" style={{ fontSize: 12.5 }}>Hidden — the promo won’t appear on the site.</span>
+            <span className="muted" style={{ fontSize: 12.5 }}>Hidden — nothing is shown on the site.</span>
           )}
         </div>
       </div>
 
-      <div className="form-actions-row">
-        <button className="btn primary" disabled={pending || !dirty} onClick={save}>
-          {pending ? 'Saving…' : 'Save announcement'}
-        </button>
       </div>
-    </div>
+      <SaveBar dirty={dirty} pending={pending} onReset={() => setS(initial)} onSave={save} />
+    </SettingsSection>
   );
 }

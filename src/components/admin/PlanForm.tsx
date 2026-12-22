@@ -247,11 +247,11 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
               sweep reads plan.preRenewalReminderHours. Blank on create = the
               72h default. Grace moved OFF the plan 2026-08-12 — it's a client
               attribute now (tier default + per-client override on the client
-              card; global tiers under Settings → Grace). */}
+              card; global tiers under Settings → Orders & renewals). */}
           <div className="lifecycle-col">
             <div className="lifecycle-fields">
               <div className="form-field">
-                <div className="form-label">Pre-renewal reminder (hours)<span className="help-tip" data-tip="Hours before expiry for the renewal reminder. Blank = inherit the global default (Settings → Grace Rules). A per-client override on the client card wins over both. 0 = reminders off for this plan.">i</span></div>
+                <div className="form-label">Pre-renewal reminder (hours)<span className="help-tip" data-tip="Hours before expiry for the renewal reminder. Blank = inherit the global default (Settings → Orders & renewals). A per-client override on the client card wins over both. 0 = reminders off for this plan.">i</span></div>
                 <input className="form-input" type="number" min={0} max={720} step={1} value={form.preRenewalReminderHours ?? ''} onChange={e => setNum('preRenewalReminderHours', e.target.value)} placeholder="Inherit global" />
               </div>
             </div>

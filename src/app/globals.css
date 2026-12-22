@@ -2013,6 +2013,10 @@ html:has(.theme-admin) { --border: #353c4f; }
    inset read the same token, so they always agree.) */
 .billing-grid .tx-type   { font: 500 13px/1.4 var(--font-sans); color: var(--text); }
 .billing-grid .tx-method { font: 400 11px/1.35 var(--font-sans); color: var(--muted); margin-top: 2px; }
+/* Second line of the Amount / Date cell on a refund row ("of $90 paid",
+   "refunded 5 Dec"). Muted and small like .tx-method; may wrap, so a
+   narrow column never clips the figure (audit CLI-01). */
+.billing-grid .tx-sub { font: 400 11px/1.35 var(--font-sans); color: var(--muted); margin-top: 2px; white-space: normal; }
 .col-num.positive { color: var(--success); }
 
 /* Payment-method cards — stack vertically inside the half-width panel. */

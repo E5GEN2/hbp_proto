@@ -361,6 +361,12 @@ export async function initiateRefund({
     }
 
     const refundAmount = roundCents(amount ?? Number(pay.gross));
+    // Server-side bound (the modal checks the same, but only in the browser):
+    // a refund is a real part of the payment. Checked on the ROUNDED value so
+    // a sub-cent input cannot store $0. `!(x > 0)` also rejects NaN.
+    if (!(refundAmount > 0) || refundAmount > roundCents(Number(pay.gross))) {
+      throw new Error('Refund amount must be more than $0 and no more than the payment');
+    }
 
     // Status-guarded flip (optimistic concurrency): two admins double-clicking,
     // or a refund racing a settle — count 0 → somebody moved the row first.
@@ -1374,7 +1380,7 @@ export async function markProxyFaulty({
     }
 
     await log(tx, actor.id, 'PROXY.MARK_FAULTY', 'PROXY', proxyId,
-      `Faulty · ${reason}${autoReplace ? ` · auto-replace=${replacement ?? 'no candidate'}` : ''}`);
+      `Faulty · ${reason}${autoReplace ? ` · auto-replace=${replacement ?? 'no candidate'}` : ''}${replacement ? ' · old proxy parked as RELEASED (not sellable until Return to pool)' : ''}`);
     return { ok: true, replacement };
   });
   for (const m of outbox) await sendTelegram(m.chatId, m.text);
@@ -1441,7 +1447,8 @@ export async function replaceProxy({ orderId, proxyId, actor, newProxyId, reason
     }
 
     const now = new Date();
-    // Release the old proxy back to the pool with security-reset markers. The
+    // Park the old proxy as RELEASED with security-reset markers (it is NOT
+    // sellable until an admin clicks Return to pool — audit OPS-01). The
     // machine-generated "Replaced by X" prefix stays — the history table's
     // old→new linkage reads it; the human reason is appended after it.
     await tx.assignment.update({
@@ -1481,7 +1488,7 @@ export async function replaceProxy({ orderId, proxyId, actor, newProxyId, reason
         `/orders/${orderId}`, 'View order') });
     }
     await log(tx, actor.id, 'PROXY.REPLACE', 'PROXY', proxyId,
-      `Replaced with ${candidate.id} on order ${orderId} · old proxy released to pool · reason: ${cleanReason}${newProxyId ? ' · picked manually' : ''}`);
+      `Replaced with ${candidate.id} on order ${orderId} · old proxy parked as RELEASED (not sellable until Return to pool) · reason: ${cleanReason}${newProxyId ? ' · picked manually' : ''}`);
     return { ok: true as const, replacement: candidate.id, released: proxyId };
   });
   for (const m of outbox) await sendTelegram(m.chatId, m.text);

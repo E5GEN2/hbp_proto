@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { markProxyFaultyAction } from '@/lib/ui-actions/admin-actions';
+import { FAULTY_REPLACED_NOTE } from '@/lib/proxy-copy';
 
 const CATEGORIES = [
   { v: 'connection-loss',     l: 'Connection loss / cannot reach' },
@@ -43,7 +44,7 @@ export function MarkFaultyModal({
     start(async () => {
       try {
         const r = await markProxyFaultyAction(proxyId, reason, autoReplace);
-        toast('Proxy marked faulty', r.replacement ? `Replaced with ${r.replacement}` : 'No replacement candidate', r.replacement ? 'success' : 'warning');
+        toast('Proxy marked faulty', r.replacement ? `Replaced with ${r.replacement} · ${FAULTY_REPLACED_NOTE}` : (autoReplace ? 'No replacement candidate' : 'Auto-replace was off'), r.replacement ? 'success' : 'warning');
         onClose();
         router.refresh();
       } catch (e: any) { setErr(e?.message ?? 'Failed'); }
@@ -63,6 +64,7 @@ export function MarkFaultyModal({
     >
       <div style={{ background: 'var(--surface-2)', padding: '10px 14px', borderRadius: 'var(--radius-md)', marginBottom: 12, fontSize: 12.5, lineHeight: 1.6 }}>
         Marks the proxy <strong>FAULTY · OFFLINE</strong>. Any active order using it gets tagged with the <code>replacement-pending</code> exception.
+        With auto-replace on, if a healthy proxy is available the assignment moves to it and this proxy is parked as <strong>RELEASED · OFFLINE</strong> instead — not sellable until you click Return to pool.
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div>

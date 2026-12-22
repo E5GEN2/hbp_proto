@@ -24,7 +24,7 @@ const IconQr = () => <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height
 const IconWarning = () => <svg viewBox="0 0 24 24"><path d="M12 2l11 19H1L12 2z" /><path d="M12 9v5M12 17.5h.01" /></svg>;
 
 export function CheckoutFlow({
-  duration, qty: qtyInit, autoExtend: autoExtendInit, location: locationInit, step: stepInit, balance, plans, allowCard = true, allowCrypto = true, renewOf, renewalDiscount = null, clientDiscount = null, allSoldOut = false,
+  duration, qty: qtyInit, autoExtend: autoExtendInit, location: locationInit, step: stepInit, balance, plans, allowCard = true, allowCrypto = true, renewOf, autoRenewEditable = false, renewalDiscount = null, clientDiscount = null, allSoldOut = false,
 }: {
   duration: number;
   qty: number;
@@ -36,6 +36,7 @@ export function CheckoutFlow({
   allowCard?: boolean;
   allowCrypto?: boolean; // admin Payment Providers toggle (crypto)
   renewOf?: string; // renewal mode: paying extends this order — location/qty locked
+  autoRenewEditable?: boolean; // renewal mode: the order page offers the auto-renew switch right now (order is ACTIVE)
   // Renewal-mode pricing computed server-side by renewalPricing (the ONE
   // pricing source): `total` is exactly what the charge paths will take, and
   // `label` ('-15%' / '-$5.00', '' when none) feeds the discount line. A flat
@@ -309,10 +310,16 @@ export function CheckoutFlow({
                     {tierFeatures(duration).map(f => <li key={f}>{f}</li>)}
                   </ul>
                 </div>
-                <div className="panel-footer">
-                  <span className="toggle-row-title" style={{ flex: 1 }}>Auto-extend this order when it expires</span>
-                  <span className={`toggle ${autoExtend ? 'on' : ''}`} onClick={() => setAutoExtend(v => !v)} style={{ cursor: 'pointer' }} role="switch" aria-checked={autoExtend} />
-                </div>
+                {/* New orders only. A renewal never writes autoRenew (the place
+                    route's renewal branch ignores autoExtend), so a switch here
+                    would show a choice that is not saved (audit PUR-01). The
+                    renewal panel shows the stored value read-only instead. */}
+                {!renewOf && (
+                  <div className="panel-footer">
+                    <span className="toggle-row-title" style={{ flex: 1 }}>Auto-extend this order when it expires</span>
+                    <span className={`toggle ${autoExtend ? 'on' : ''}`} onClick={() => setAutoExtend(v => !v)} style={{ cursor: 'pointer' }} role="switch" aria-checked={autoExtend} />
+                  </div>
+                )}
               </div>
 
               {renewOf ? (
@@ -326,8 +333,18 @@ export function CheckoutFlow({
                       {renewalDiscount && renewalDiscount.label !== '' && (
                         <div className="kv-row"><span className="kv-label">Renewal discount</span><span className="kv-val" style={{ color: 'var(--success)' }}>{renewalDiscount.label} applied</span></div>
                       )}
+                      {/* Read-only: autoExtend holds the order's stored autoRenew
+                          in renewal mode and nothing on this page changes it. */}
+                      <div className="kv-row"><span className="kv-label">Auto-renew</span><span className="kv-val">{autoExtend ? 'On' : 'Off'}</span></div>
                       <div className="help-text" style={{ marginTop: 10 }}>
                         Same proxies and location — the new {label} term starts when the current one ends.
+                        Paying this renewal does not change auto-renew.{' '}
+                        {/* The order page offers the switch only while the order
+                            is ACTIVE (OrderDetailActions; clientToggleAutoRenew
+                            refuses a closed order) — promise only what is there. */}
+                        {autoRenewEditable
+                          ? <>You can change it on the <Link href={`/orders/${renewOf}`} className="td-link">order page</Link>.</>
+                          : <>You can change it on the order page once the order is active again.</>}
                       </div>
                     </div>
                   </div>

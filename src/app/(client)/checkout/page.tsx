@@ -614,6 +614,7 @@ export default async function CheckoutPage(
           allowCard={allowCard}
           allowCrypto={allowCrypto}
           renewOf={renewalOrder?.id}
+          autoRenewEditable={renewalOrder?.status === 'ACTIVE'}
           renewalDiscount={renewalOrder ? (() => { const rp = renewalPricing(renewalOrder.plan, renewalOrder, me); return { label: rp.label, total: rp.total }; })() : null}
           clientDiscount={!renewalOrder && me.clientDiscountPct ? { label: `−${me.clientDiscountPct}%` } : null}
           allSoldOut={allSoldOut}

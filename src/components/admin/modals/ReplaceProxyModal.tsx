@@ -106,7 +106,7 @@ export function ReplaceProxyModal({
       }
     >
       <div style={{ fontSize: 12.5, color: 'var(--muted)', marginBottom: 12 }}>
-        {proxyId} is released back to the pool with rotated credentials; the replacement takes its slot on <strong style={{ color: 'var(--text)' }}>{orderId}</strong> and the client gets the new credentials.
+        {proxyId} is detached and parked as Released — it is not sellable until you click Return to pool on it. The replacement takes its slot on <strong style={{ color: 'var(--text)' }}>{orderId}</strong> and the client gets the new credentials.
       </div>
 
       {loadError && (

@@ -25,6 +25,13 @@ export function fmtAdminStamp(d: Date | null | undefined) {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} · ${h}:${m}`;
 }
 
+// Day part of fmtAdminStamp: "22 Apr" (UTC). For a second line under a full
+// stamp, where the time would not fit the column.
+export function fmtDayMonth(d: Date | null | undefined) {
+  if (!d) return '—';
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
 export function fmtRel(d: Date | null | undefined) {
   if (!d) return '—';
   const diff = Date.now() - d.getTime();

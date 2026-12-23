@@ -25,6 +25,10 @@ eq('a stray refundedAmount on a non-refund row is ignored', row({ status: 'CONFI
 eq('partial refund shows the refunded part, not the payment (CLI-01)',
   row({ status: 'REFUNDED', refundedAmount: 30, refundedAt: back }),
   { amount: '+ $30', positive: true, amountNote: 'of $90 paid', refundedAt: back });
+eq('refund of a never-confirmed payment: no "of … paid" note (MON-01)',
+  row({ status: 'REFUNDED', refundedAmount: 30, refundedAt: paid, confirmedAt: null }).amountNote, null);
+eq('refund of a confirmed payment keeps the note',
+  row({ status: 'REFUNDED', refundedAmount: 30, refundedAt: paid, confirmedAt: paid }).amountNote, 'of $90 paid');
 eq('full refund: no "of … paid" note',
   row({ status: 'REFUNDED', refundedAmount: 90, refundedAt: back }),
   { amount: '+ $90', positive: true, amountNote: null, refundedAt: back });

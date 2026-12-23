@@ -201,7 +201,7 @@ export default async function BillingPage(props: { searchParams: Promise<{ tab?:
                           const view = billingRowView({
                             status: p.status, gross: Number(p.gross),
                             refundedAmount: p.refundedAmount == null ? null : Number(p.refundedAmount),
-                            createdAt: p.createdAt, refundedAt: p.refundedAt,
+                            createdAt: p.createdAt, refundedAt: p.refundedAt, confirmedAt: p.confirmedAt,
                           });
                           const desc = txDescription({ status: p.status, kind: p.kind, method: p.method });
                           const method = shortMethod(p.method);

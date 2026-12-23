@@ -2,7 +2,7 @@ import { prisma } from './prisma';
 import { fmtDate } from './date';
 import { attemptAutoRenew } from './auto-renew';
 import { sendEmail, autoRenewedEmail, autoRenewFailedGraceEmail, autoRenewFailedExpiredEmail, renewalReminderEmail, incidentEmail } from './email';
-import { sendTelegram } from './telegram';
+import { sendTelegram, sendAdminTelegram } from './telegram';
 import { autoBackfillEnabled, autoReleaseEnabled } from './runtime-flags';
 import { backfillOrderProxies, refreshProvisionException } from './transitions';
 import { failAwaitingPayment } from './settle-payment';
@@ -13,6 +13,8 @@ import { applyCustomExpiry } from './new-order-policy';
 // phase 3) — one set of window boundaries for the queue and the chips.
 import { targetBucket } from './order-signals';
 import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
+import { heldPastGrace } from './renewal-charge';
+import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
 
 /**
  * The system's only time-driven job (audit B-1). Idempotent — safe to run at any
@@ -51,6 +53,16 @@ import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
  *      their still-NEW orders are cancelled too. Owner crypto-deposit-expiry
  *      policy 2026-08-07 (scope: deposits).
  *
+ * A payment in flight for a renewal (lib/renewal-charge.ts) HOLDS steps 1 and
+ * 1b: while the client's crypto renewal is being confirmed, or funds are under
+ * verification, there is no "auto-renew failed" notice, a given-up auto-renew
+ * does not expire the order and the proxies are not released — bounded by
+ * HOLD_AFTER_GRACE_MS from grace end (2 h when no transfer has been seen).
+ *
+ * Every step, and every row inside a step, runs through guard(): a failure is
+ * recorded in SweepResult.errors, reported once to the ops Telegram, and the
+ * rest of the run carries on (lib/sweep-guard.ts).
+ *
  * Auto-renew execution signed off by the owner 2026-07-06; balance-only per
  * owner decision 2026-08-22 (balance →
  * grace/expire waterfall + email on every outcome).
@@ -73,6 +85,10 @@ export type SweepResult = {
   backfilled: number;
   reconciled: number;
   dutiesCleared: number;
+  // Steps / rows that threw in this run (LC-05). They were skipped, the rest
+  // of the run completed; the next run retries them.
+  errors: number;
+  errorDetail?: SweepError[];
   skipped?: boolean;
 };
 
@@ -88,13 +104,28 @@ async function log(action: string, objectType: 'ORDER' | 'PAYMENT', objectId: st
 }
 
 let running = false;
+// Last ops alert about sweep errors — throttles a persistent failure to one
+// message per hour, and any failure to one per 15 minutes, instead of one per
+// 5-minute run. In-memory: a restart
+// re-alerts once, which is the right bias.
+let lastErrorAlert: { signature: string; at: number } | null = null;
 
 export async function runSweep(): Promise<SweepResult> {
   const ranAt = new Date().toISOString();
-  if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, skipped: true };
+  if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, errors: 0, skipped: true };
   running = true;
   const telegramOutbox: { chatId: string | null; text: string }[] = [];
   const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
+  // Error isolation (LC-05). `id` null = the step's own query or setup failed;
+  // otherwise the row it was working on. The catch sits OUTSIDE every
+  // transaction, so a failing iteration still rolls back as a whole.
+  const errors: SweepError[] = [];
+  const guard = async (step: string, id: string | null, fn: () => Promise<void>) => {
+    try { await fn(); } catch (err) {
+      errors.push({ step, id, message: errorMessage(err) });
+      console.error(`[sweep] step "${step}"${id ? ` · ${id}` : ''} failed`, err);
+    }
+  };
   try {
     const now = Date.now();
     let expired = 0, released = 0, reminders = 0, bucketUpdates = 0, timedOutPayments = 0, cancelledOrders = 0;
@@ -112,19 +143,27 @@ export async function runSweep(): Promise<SweepResult> {
     try {
       const rc = await reconcileCryptoPayments(now);
       reconciled = rc.settled;
-      if (rc.settled || rc.manualReview || rc.underpaid || rc.errors) {
+      // The reconciler catches each payment's failure itself. Those are the
+      // failures that cost money (a paid charge that cannot settle), so they
+      // go into the same error report as every other step.
+      for (const id of rc.failedIds) {
+        errors.push({ step: '0 np-reconcile', id, message: 'failed to reconcile with NOWPayments — see [np-reconcile] in the server log' });
+      }
+      if (rc.settled || rc.manualReview || rc.underpaid || rc.errors || rc.lateRemainders) {
         console.log('[sweep] np-reconcile', JSON.stringify(rc));
       }
     } catch (err) {
+      errors.push({ step: '0 np-reconcile', id: null, message: errorMessage(err) });
       console.error('[sweep] np-reconcile failed', err);
     }
 
     // ── 1. Past-due ACTIVE orders: auto-renew attempt first, then expire ────
+    await guard('1 expire / auto-renew', null, async () => {
     const dueOrders = await prisma.order.findMany({
       where: { status: 'ACTIVE', expiresAt: { lte: new Date(now) } },
       include: { plan: true, client: true },
     });
-    for (const o of dueOrders) {
+    for (const o of dueOrders) await guard('1 expire / auto-renew', o.id, async () => {
       const graceMs = effectiveGraceHours(o.client, tierGrace) * 3_600_000;
       const graceEnd = (o.expiresAt?.getTime() ?? now) + graceMs;
       const inGrace = graceMs > 0 && now < graceEnd;
@@ -140,13 +179,13 @@ export async function runSweep(): Promise<SweepResult> {
             // by emailRenewal (P1-4): that pref covers pre-expiry reminders,
             // not proof that a charge happened.
             await sendEmail({ to: o.client.email, ...autoRenewedEmail(o.id, fmtDate(outcome.newExpiry), outcome.via) });
-            continue; // extended — stays ACTIVE
+            return; // extended — stays ACTIVE
           }
           if (outcome.alreadyRenewed) {
             // Renewed concurrently (e.g. by a balance top-up trigger) since the
             // snapshot — a no-op, not a failure: don't count it, stomp the
             // bucket/timestamp, or email the client a "top up" warning.
-            continue;
+            return;
           }
           if (outcome.notActive) {
             // Left ACTIVE since the snapshot (admin cancel / suspend / "End
@@ -154,8 +193,20 @@ export async function runSweep(): Promise<SweepResult> {
             // "top up and we'll retry" notice about an order that just ended
             // would be false, and the bucket/timestamp stomp below would
             // write onto a row the admin has already settled.
-            continue;
+            return;
           }
+          // A renewal payment is in flight (audit LC-04): the client's crypto
+          // is visibly arriving, funds are under verification, or the client
+          // opened the charge within the last 2 h and the transfer has not
+          // shown yet (lib/renewal-charge.ts holdsPastGrace). That is not a
+          // payment failure, whatever reason the attempt returned ("payment
+          // being confirmed", or plain "insufficient balance" because they
+          // chose to pay by crypto): no attempt stamp — the next run looks
+          // again —, no GRACE-bucket stomp, no failure count or log, and no
+          // "auto-renew failed, top up and we'll retry" notice about money
+          // that is on its way. Bounded, so an unpaid charge delays the real
+          // failure notice by 2 h at most.
+          if (await heldPastGrace(prisma, o.id, graceEnd, now)) return;
           const firstFail = !o.autoRenewLastAttemptAt;
           // Guarded on status AND the snapshot expiry: the attempt above ran
           // (and failed) under its own lock, so an admin cancel / suspend /
@@ -167,7 +218,7 @@ export async function runSweep(): Promise<SweepResult> {
             where: { id: o.id, status: 'ACTIVE', expiresAt: o.expiresAt! },
             data: { autoRenewLastAttemptAt: new Date(now), ...(inGrace ? { renewalBucket: 'GRACE' as const } : {}) },
           });
-          if (stamped.count === 0) continue;
+          if (stamped.count === 0) return;
           autoRenewFailed++;
           await log('ORDER.AUTORENEW_FAIL', 'ORDER', o.id,
             `Auto-renew failed · ${outcome.reason}${inGrace ? ` · in grace until ${new Date(graceEnd).toISOString()}` : ''}`);
@@ -183,15 +234,31 @@ export async function runSweep(): Promise<SweepResult> {
               // reminders; opting out must not silence a service-loss notice.
               await sendEmail({ to: o.client.email, ...autoRenewFailedGraceEmail(o.id, fmtDate(new Date(graceEnd)), outcome.reason) });
             }
-            continue; // keep ACTIVE through the grace window
+            return; // keep ACTIVE through the grace window
           }
           autoRenewGaveUp = true; // no grace (or grace over) → expire below
         } else if (inGrace) {
-          continue; // between retries inside grace — keep ACTIVE
+          return; // between retries inside grace — keep ACTIVE
         } else {
           autoRenewGaveUp = true; // grace over, retry not due — expire below
         }
       }
+
+      // About to expire an order whose grace is over while a renewal payment
+      // is in flight (LC-04): the client who is paying by crypto must not read
+      // "Order expired — auto-renew could not complete. Renew to get fresh
+      // proxies." minutes before that payment extends the order. Hold while
+      // the payment holds (bounded — renewal-charge.ts); the order stays
+      // ACTIVE and is looked at again on the next run.
+      //   The second arm covers every other ACTIVE order whose grace is over:
+      //   one that was held as an auto-renew order and had auto-renew switched
+      //   off meanwhile, and a ZERO-grace order at its due instant (for it the
+      //   expiry notice says "renew to get fresh proxies", which is just as
+      //   false while the payment is confirming).
+      //   A non-auto-renew order INSIDE its grace is not held: it expires at
+      //   its due instant by design and keeps its proxies through grace.
+      const pastGrace = now >= graceEnd;
+      if ((autoRenewGaveUp || pastGrace) && await heldPastGrace(prisma, o.id, graceEnd, now)) return;
 
       const bucket = targetBucket({ expiresAt: o.expiresAt, renewalBucket: o.renewalBucket, graceHours: effectiveGraceHours(o.client, tierGrace) }, now);
       // Guarded flip (no plain re-read) on status AND the snapshot expiry: an
@@ -205,7 +272,7 @@ export async function runSweep(): Promise<SweepResult> {
         where: { id: o.id, status: 'ACTIVE', expiresAt: o.expiresAt! },
         data: { status: 'EXPIRED', renewalBucket: bucket },
       });
-      if (flipped.count === 0) continue; // renewed / cancelled / ended since the read
+      if (flipped.count === 0) return; // renewed / cancelled / ended since the read
       expired++;
       // Honest next-step per grace: with a window the proxies keep working
       // until graceEnd (renew keeps THEM); without one they release on the
@@ -213,7 +280,7 @@ export async function runSweep(): Promise<SweepResult> {
       await notify(o.clientId,
         autoRenewGaveUp
           ? `Order ${o.id} expired — auto-renew could not complete. Renew to get fresh proxies.`
-          : graceMs > 0
+          : graceMs > 0 && now < graceEnd // never print an "until" date that has passed
             ? `Order ${o.id} expired — proxies keep working until ${fmtDate(new Date(graceEnd))}; renew before then to keep them`
             : `Order ${o.id} expired on ${fmtDate(o.expiresAt)} — renew to get fresh proxies`,
         'WARNING', `/orders/${o.id}`);
@@ -224,7 +291,8 @@ export async function runSweep(): Promise<SweepResult> {
       }
       await log('ORDER.EXPIRE', 'ORDER', o.id,
         `Expired by sweep · was due ${o.expiresAt?.toISOString() ?? '—'} · bucket=${bucket ?? '—'}${autoRenewGaveUp ? ' · auto-renew exhausted' : ''}`);
-    }
+    });
+    });
 
     // ── 1b. Auto-release proxies once the grace window is fully over ────────
     //   Expiry (step 1) intentionally KEEPS assignments through grace
@@ -234,14 +302,15 @@ export async function runSweep(): Promise<SweepResult> {
     //   use (password + IP rotation markers — the next client never inherits
     //   live credentials). Gated by the autoReleaseAfterGrace flag; until now
     //   this was a daily manual admin chore (report finding #5).
+    await guard('1b release', null, async () => {
     if (await autoReleaseEnabled()) {
       const stranded = await prisma.order.findMany({
         where: { status: 'EXPIRED', expiresAt: { not: null }, assignments: { some: { releasedAt: null } } },
         include: { client: { select: { tier: true, graceHoursOverride: true } }, assignments: { where: { releasedAt: null } } },
       });
-      for (const o of stranded) {
+      for (const o of stranded) await guard('1b release', o.id, async () => {
         const graceEnd = o.expiresAt!.getTime() + effectiveGraceHours(o.client, tierGrace) * 3_600_000;
-        if (now < graceEnd) continue; // still inside grace — proxies stay bound
+        if (now < graceEnd) return; // still inside grace — proxies stay bound
         const releasedAt = new Date(now);
         // Guarded on releasedAt: an admin "End order now" / Cancel / per-proxy
         // Release can close the same assignment between the snapshot and here
@@ -257,6 +326,16 @@ export async function runSweep(): Promise<SweepResult> {
           // the lock finishes first and is then seen.
           const held = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM orders WHERE id = ${o.id} AND status = 'EXPIRED' AND "expiresAt" = ${o.expiresAt} FOR UPDATE`;
           if (held.length === 0) return;
+          // A renewal payment in flight keeps these proxies (LC-04): a crypto
+          // renewal can be opened until the last second of grace and takes
+          // minutes to confirm — releasing now would hand the client DIFFERENT
+          // proxies (or none, if the pool is short) for the term they are
+          // paying to keep. Read under the order lock: every renewal writer
+          // takes that lock before it inserts its charge, so a charge created
+          // since the snapshot is seen here. Bounded from the END OF GRACE
+          // (renewal-charge.ts): grace end + 2 h with no transfer seen, grace
+          // end + 72 h with funds seen — re-opening a charge moves neither.
+          if (await heldPastGrace(tx, o.id, graceEnd, now)) return;
           for (const a of o.assignments) {
             const r = await tx.assignment.updateMany({
               where: { id: a.id, releasedAt: null },
@@ -270,15 +349,16 @@ export async function runSweep(): Promise<SweepResult> {
             });
           }
         });
-        if (n === 0) continue; // all closed concurrently — nothing happened here
+        if (n === 0) return; // all closed concurrently — nothing happened here
         released += n;
         await notify(o.clientId,
           `Order ${o.id}: the grace period ended and its proxies were released. Renew to get fresh proxies.`,
           'INFO', `/orders/${o.id}`);
         await log('ORDER.RELEASE', 'ORDER', o.id,
           `Auto-released ${n} ${n === 1 ? 'proxy' : 'proxies'} after grace · pool restored, credentials/IP rotation markers stamped`);
-      }
+      });
     }
+    });
 
     // ── 1b′. Duty exceptions die with the term ──────────────────────────────
     //   PAID_NOT_PROVISIONED / REPLACEMENT_PENDING / RENEWAL_FAULTY_PROXY on an
@@ -291,12 +371,13 @@ export async function runSweep(): Promise<SweepResult> {
     //   Runs AFTER 1b so the orders it just released are covered in the same
     //   tick; an order still holding proxies (auto-release off) keeps its duty
     //   — a contiguous renewal can revive it. Guarded on status + the value.
+    await guard('1b-prime duty clear', null, async () => {
     const orphaned = await prisma.order.findMany({
       where: { status: 'EXPIRED', exception: { in: DUTY_EXCEPTIONS }, assignments: { none: { releasedAt: null } } },
       include: { client: { select: { tier: true, graceHoursOverride: true } } },
     });
-    for (const o of orphaned) {
-      if (!dutyDiedWithTerm({ status: o.status, exception: o.exception, liveAssignments: 0, expiresAt: o.expiresAt, graceHours: effectiveGraceHours(o.client, tierGrace) }, now)) continue;
+    for (const o of orphaned) await guard('1b-prime duty clear', o.id, async () => {
+      if (!dutyDiedWithTerm({ status: o.status, exception: o.exception, liveAssignments: 0, expiresAt: o.expiresAt, graceHours: effectiveGraceHours(o.client, tierGrace) }, now)) return;
       // One transaction for the clear and its audit line (End order now parity):
       // never a cleared duty without the log, never a log without the clear.
       const cleared = await prisma.$transaction(async tx => {
@@ -309,9 +390,10 @@ export async function runSweep(): Promise<SweepResult> {
           detail: `${o.exception} cleared by sweep · term ended, grace over, no proxies held — the provisioning duty died with the term` } });
         return true;
       });
-      if (!cleared) continue;
+      if (!cleared) return;
       dutiesCleared++;
-    }
+    });
+    });
 
     // ── 1c. Pre-renewal reminders ────────────────────────────────────────────
     //   plan.preRenewalReminderHours was written by the plan form but never
@@ -320,16 +402,17 @@ export async function runSweep(): Promise<SweepResult> {
     //   automatically; their failures get dedicated grace emails).
     //   lastReminderAt gates repeats; every renewal path resets it to null,
     //   so each new term reminds once.
+    await guard('1c reminder', null, async () => {
     const reminderDefault = await loadReminderDefaultHours();
     const reminderDue = await prisma.order.findMany({
       where: { status: 'ACTIVE', autoRenew: false, lastReminderAt: null, expiresAt: { gt: new Date(now) } },
       include: { plan: { select: { preRenewalReminderHours: true } }, client: { select: { email: true, emailRenewal: true, preRenewalReminderHours: true } } },
     });
-    for (const o of reminderDue) {
+    for (const o of reminderDue) await guard('1c reminder', o.id, async () => {
       // Cascade (2026-08-22): client override → plan → global Settings default.
       const hours = effectiveReminderHours(o.client.preRenewalReminderHours, o.plan.preRenewalReminderHours, reminderDefault);
-      if (hours <= 0) continue; // reminders explicitly off at the winning level
-      if (o.expiresAt!.getTime() - now > hours * 3_600_000) continue; // not in the window yet
+      if (hours <= 0) return; // reminders explicitly off at the winning level
+      if (o.expiresAt!.getTime() - now > hours * 3_600_000) return; // not in the window yet
       await prisma.order.update({ where: { id: o.id }, data: { lastReminderAt: new Date(now) } });
       reminders++;
       await notify(o.clientId,
@@ -340,7 +423,8 @@ export async function runSweep(): Promise<SweepResult> {
       }
       await log('ORDER.REMINDER', 'ORDER', o.id,
         `Pre-renewal reminder sent · expires ${o.expiresAt!.toISOString()} · window ${hours}h`);
-    }
+    });
+    });
 
     // ── 1d. Auto-fill under-provisioned orders from the pool ───────────────
     //   An ACTIVE paid order can run below its bought quantity after a proxy
@@ -348,6 +432,7 @@ export async function runSweep(): Promise<SweepResult> {
     //   never came back to deficit orders on their own). When the master switch
     //   is ON, top each such order back up from AVAILABLE proxies — respecting
     //   the order's own autoProvision snapshot (from its plan). OFF by default.
+    await guard('1d backfill', null, async () => {
     if (await autoBackfillEnabled()) {
       // PROVISIONING included (Phase B finding B-3): a paid-not-provisioned
       // order — the client paid and holds NOTHING — is the deficit this flag
@@ -364,8 +449,8 @@ export async function runSweep(): Promise<SweepResult> {
       // Zero-proxy orders first (B-2): topping 4/5 up must not starve a client
       // who has nothing at all; ties break oldest-first via the query order.
       deficits.sort((a, b) => Number(a.assignments.length > 0) - Number(b.assignments.length > 0));
-      for (const o of deficits) {
-        if (o.assignments.length >= o.qty) continue; // fully provisioned
+      for (const o of deficits) await guard('1d backfill', o.id, async () => {
+        if (o.assignments.length >= o.qty) return; // fully provisioned
         const nowD = new Date(now);
         const outcome = await prisma.$transaction(async tx => {
           // Same TOCTOU guard as the expiry step (line ~156): the admin may
@@ -441,21 +526,24 @@ export async function runSweep(): Promise<SweepResult> {
           await log('ORDER.BACKFILL', 'ORDER', o.id,
             `Auto-filled ${outcome.added} ${outcome.added === 1 ? 'proxy' : 'proxies'} from pool · now ${outcome.live}/${o.qty}`);
         }
-      }
+      });
     }
+    });
 
     // ── 2. Re-classify renewal buckets (ACTIVE approaching + EXPIRED aging) ─
+    await guard('2 bucket', null, async () => {
     const classifiable = await prisma.order.findMany({
       where: { status: { in: ['ACTIVE', 'EXPIRED'] }, expiresAt: { not: null } },
       select: { id: true, expiresAt: true, renewalBucket: true, client: { select: { tier: true, graceHoursOverride: true } } },
     });
-    for (const o of classifiable) {
+    for (const o of classifiable) await guard('2 bucket', o.id, async () => {
       const bucket = targetBucket({ expiresAt: o.expiresAt, renewalBucket: o.renewalBucket, graceHours: effectiveGraceHours(o.client, tierGrace) }, now);
       if (bucket !== o.renewalBucket) {
         await prisma.order.update({ where: { id: o.id }, data: { renewalBucket: bucket } });
         bucketUpdates++;
       }
-    }
+    });
+    });
 
     // ── 3. Time out stale AWAITING payments after 72h ──────────────────────
     //   Scope: NOWPayments charges only. Admin-arranged out-of-band payments
@@ -477,6 +565,7 @@ export async function runSweep(): Promise<SweepResult> {
     //   A charge carrying a funds signal (npStatus partially_paid) is parked
     //   in MANUAL_REVIEW instead of dying — failing it would tell the client
     //   "nothing was received" about money that partially arrived (audit C9/C12).
+    await guard('3 payment timeout', null, async () => {
     const stale = await prisma.payment.findMany({
       where: {
         status: 'AWAITING', provider: 'NOWPayments',
@@ -484,7 +573,7 @@ export async function runSweep(): Promise<SweepResult> {
       },
       include: { order: { select: { id: true, status: true, clientId: true } } },
     });
-    for (const p of stale) {
+    for (const p of stale) await guard('3 payment timeout', p.id, async () => {
       if (p.npStatus === 'partially_paid') {
         const upd = await prisma.payment.updateMany({ where: { id: p.id, status: 'AWAITING' }, data: { status: 'MANUAL_REVIEW' } });
         if (upd.count > 0) {
@@ -493,14 +582,14 @@ export async function runSweep(): Promise<SweepResult> {
             data: { actorId: null, action: 'PAYMENT.PARTIAL', objectType: 'PAYMENT', objectId: p.id, detail: 'Sweep: 72h window closed on a partially-paid charge — parked for manual review' },
           });
         }
-        continue;
+        return;
       }
       if (p.kind === 'TOPUP') {
         // Deposit: fail (resurrectable), don't cancel. No external HTTP inside
         // — failAwaitingPayment only writes the bell + log in its own tx.
         const r = await failAwaitingPayment(p.id, 'expired — no payment within 3 days');
         if (r.changed) timedOutPayments++;
-        continue;
+        return;
       }
       // ── ORDER payment: FAIL the charge (resurrectable) AND cancel the still-
       //   NEW order, both writes guarded. Optimistic concurrency: a late
@@ -542,7 +631,8 @@ export async function runSweep(): Promise<SweepResult> {
         timedOutPayments++;
         if (done.orderCancelled) cancelledOrders++;
       }
-    }
+    });
+    });
 
     // ── 3b. Reap abandoned NEW orders whose charge already died ────────────
     //   A NEW order whose payment went FAILED (a real 'failed' IPN) has no
@@ -553,11 +643,12 @@ export async function runSweep(): Promise<SweepResult> {
     //   "you can retry" promise, audit C4). The updateMany is guarded on
     //   status NEW AND paymentStatus FAILED so a concurrent repay (which
     //   re-arms paymentStatus to AWAITING) makes the reap no-op (audit C16).
+    await guard('3b dead new order', null, async () => {
     const deadNew = await prisma.order.findMany({
       where: { status: 'NEW', paymentStatus: 'FAILED' },
       select: { id: true, clientId: true },
     });
-    for (const o of deadNew) {
+    for (const o of deadNew) await guard('3b dead new order', o.id, async () => {
       const done = await prisma.$transaction(async tx => {
         const live = await tx.payment.findFirst({
           // Refund states are "live" too: an order whose payment is being
@@ -584,24 +675,50 @@ export async function runSweep(): Promise<SweepResult> {
         return true;
       });
       if (done) cancelledOrders++;
-    }
+    });
+    });
 
     // ── 4. Purge expired email-verification rows ───────────────────────────
     //   issueVerification is create-only (the durable resend cap counts rows),
     //   so abandoned/expired challenges never self-delete — they only go inert.
     //   Reap them here to bound table growth (already-verified users' rows are
     //   deleted at completeVerification time).
+    await guard('4 purge verification tokens', null, async () => {
     await prisma.emailVerificationToken.deleteMany({ where: { expiresAt: { lt: new Date(now) } } });
+    });
 
     // ── 5. Client-bell retention (owner rule): notifications live 7 days ────
     //   The Notification table only feeds the client bell (/api/notifications);
     //   the admin ops-bell derives from live queues and stores nothing, so this
     //   purge cannot touch admin signals.
+    await guard('5 purge notifications', null, async () => {
     await prisma.notification.deleteMany({ where: { createdAt: { lt: new Date(now - 7 * 86_400_000) } } });
+    });
 
-    return { ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared };
+    return {
+      ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared,
+      errors: errors.length, ...(errors.length ? { errorDetail: errors.slice(0, 20) } : {}),
+    };
+  } catch (err) {
+    // Something outside every guard threw (the per-tier grace read, for one).
+    // The run is lost, but it is reported like any other error, then rethrown
+    // for the caller (the loop logs it, the cron route returns 500).
+    errors.push({ step: 'run', id: null, message: errorMessage(err) });
+    throw err;
   } finally {
     running = false;
+    // One ops message per run, throttled while the same rows keep failing.
+    if (errors.length) {
+      const signature = errorSignature(errors);
+      // The throttle is armed only by a DELIVERED message (sendAdminTelegram
+      // never throws; it returns false on a timeout / 4xx / missing chat id):
+      // a lost send must not silence the alert for the next hour.
+      if (shouldAlert(lastErrorAlert, signature, Date.now()) && await sendAdminTelegram(formatSweepAlert(errors))) {
+        lastErrorAlert = { signature, at: Date.now() };
+      }
+    }
+    // lastErrorAlert is NOT cleared by a clean run: a failure that comes and
+    // goes would otherwise alert every other run. It ages out (sweep-guard).
     // External HTTP after the DB work — never inside a transaction.
     for (const m of telegramOutbox) await sendTelegram(m.chatId, m.text);
     for (const e of emailOutbox) await sendEmail(e);
@@ -618,7 +735,7 @@ export function startSweepLoop() {
   const tick = () => {
     runSweep()
       .then(r => {
-        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared) {
+        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.errors) {
           console.log('[sweep]', JSON.stringify(r));
         }
       })

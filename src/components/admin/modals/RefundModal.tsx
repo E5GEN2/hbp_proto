@@ -15,29 +15,37 @@ const CATEGORIES = ['Customer not satisfied', 'Service not delivered', 'Goodwill
 // wallet) — NO balance credit happens — and the refund is finished with
 // CompleteRefundModal, which requires proof.
 export function RefundModal({
-  open, onClose, paymentId, maxAmount,
-}: { open: boolean; onClose: () => void; paymentId: string; maxAmount: number }) {
+  open, onClose, paymentId, maxAmount, neverCredited = false,
+}: {
+  open: boolean; onClose: () => void; paymentId: string; maxAmount: number;
+  /** Payment parked for manual review: it was never confirmed, and what
+      arrived may be LESS than the invoice (part payment is the usual reason
+      for parking). The invoiced amount is then only the upper bound — no
+      pre-filled default and no "Full / 50%" shortcuts, so the client is not
+      told about a refund larger than the money that ever arrived. */
+  neverCredited?: boolean;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = useTransition();
-  const [amount, setAmount] = useState(maxAmount.toString());
+  const [amount, setAmount] = useState(neverCredited ? '' : maxAmount.toString());
   const [category, setCategory] = useState<typeof CATEGORIES[number]>('Customer not satisfied');
   const [detail, setDetail] = useState('');
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setAmount(maxAmount.toString());
+      setAmount(neverCredited ? '' : maxAmount.toString());
       setErr(null);
       setDetail('');
       setCategory('Customer not satisfied');
     }
-  }, [open, maxAmount]);
+  }, [open, maxAmount, neverCredited]);
 
   function submit() {
     setErr(null);
     const a = parseFloat(amount);
-    if (isNaN(a) || a <= 0) return setErr('Amount must be > 0');
+    if (isNaN(a) || a <= 0) return setErr(neverCredited ? 'Enter the amount that was actually received and is being returned' : 'Amount must be > 0');
     if (a > maxAmount) return setErr(`Amount cannot exceed ${money(maxAmount)}`);
     const reason = `${category}${detail ? ' — ' + detail : ''}`;
     start(async () => {
@@ -68,14 +76,20 @@ export function RefundModal({
         This marks the refund <strong>in progress</strong> and notifies the client.
         Return the money manually (crypto back to their wallet) — the portal does
         NOT credit their balance — then finish with <strong>Complete refund</strong>,
-        which requires a proof (tx hash / reference). Deposits can&rsquo;t be refunded
-        here; use Adjust balance on the client instead.
+        which requires a proof (tx hash / reference). A deposit that was already
+        credited to the balance can&rsquo;t be refunded here; use Adjust balance on
+        the client instead.
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div>
-          <label className="form-label">Refund amount (max {money(maxAmount)})</label>
-          <input className="form-input mono" type="number" min={0.01} max={maxAmount} step={0.01} value={amount} onChange={e => setAmount(e.target.value)} />
-          <div style={{ marginTop: 4, display: 'flex', gap: 4 }}>
+          <label className="form-label">{neverCredited ? `Amount received and returned, USD (invoiced ${money(maxAmount)})` : `Refund amount (max ${money(maxAmount)})`}</label>
+          <input className="form-input mono" type="number" min={0.01} max={maxAmount} step={0.01} value={amount} onChange={e => setAmount(e.target.value)} placeholder={neverCredited ? 'What actually arrived' : undefined} />
+          {neverCredited && (
+            <div className="form-help" style={{ marginTop: 4 }}>
+              This payment was never confirmed. Enter what actually arrived — the client is told this exact amount.
+            </div>
+          )}
+          <div style={{ marginTop: 4, display: neverCredited ? 'none' : 'flex', gap: 4 }}>
             <button type="button" className="btn sm" onClick={() => setAmount(maxAmount.toString())}>Full</button>
             <button type="button" className="btn sm" onClick={() => setAmount((maxAmount / 2).toFixed(2))}>50%</button>
             <button type="button" className="btn sm" onClick={() => setAmount((maxAmount / 4).toFixed(2))}>25%</button>

@@ -47,6 +47,13 @@ export function ResumePayPanel({ orderId, amountUsd, initial, expiredMode, renew
         toast('Price updated', j.error, 'danger');
         return;
       }
+      // The order was renewed another way meanwhile (for example from the
+      // balance, which retires this charge). Nothing to pay — show the order.
+      if (r.status === 409 && j.renewed) {
+        toast('Already renewed', j.error ?? 'This order was already renewed.', 'success');
+        window.location.assign(`/orders/${orderId}`);
+        return;
+      }
       if (!r.ok) throw new Error(j.error ?? 'Could not create a new payment — please try again.');
       setPayData(j.payment);
     } catch (e: any) {

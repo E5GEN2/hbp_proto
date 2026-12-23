@@ -22,6 +22,8 @@ import { isInstantMethod, assertNewOrderBounds, resolveCustomExpiry, newOrderMon
 import { passwordPolicyError, generateTempPassword } from './password-policy';
 import { loadTierGraceHours, effectiveGraceHours, renewalClosed } from './grace';
 import { targetBucket } from './order-signals';
+import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWayForBalanceRenewal } from './renewal-charge';
+import { resolveDepositCredit } from './deposit-received';
 import { endOrderNowGate, endOrderPlan, endOrderClientNotice, END_ORDER_NOW_STATUSES, END_ORDER_REASON_MAX } from './end-order';
 import bcrypt from 'bcryptjs';
 import type { Prisma, LogObjectType, NotificationKind, OrderException } from '@/generated/prisma/client';
@@ -61,8 +63,13 @@ async function log(tx: Tx, actorId: string | null, action: string, objectType: L
  * Propagates to: order activation, proxy assignment, credentials, invoice.
  */
 export async function markPaymentPaid({
-  paymentId, actor, source, externalRef,
-}: { paymentId: string; actor: Actor; source?: string; externalRef?: string }) {
+  paymentId, actor, source, externalRef, receivedAmount,
+}: {
+  paymentId: string; actor: Actor; source?: string; externalRef?: string;
+  // Deposits only (audit MON-01): what actually arrived, when it is less than
+  // the invoiced amount. Omitted → the full invoiced amount, as before.
+  receivedAmount?: number;
+}) {
   // Built inside the tx, sent after commit (no HTTP inside $transaction).
   let adminAlert: string | null = null;
   let toppedUpClientId: string | null = null; // set when this confirm credited a balance top-up
@@ -80,6 +87,35 @@ export async function markPaymentPaid({
 
     const now = new Date();
 
+    // Lock the payment row and look at its status again (payment row before
+    // the order row — the lock order settle and the balance-renewal writers
+    // use). markPaidAction routes a DEAD renewal charge (FAILED / CANCELLED /
+    // MANUAL_REVIEW on a live order) to the settle path, which credits it to
+    // the balance instead of extending the order (approach A) — but it decides
+    // that from a read outside this transaction. A balance renewal can retire
+    // an AWAITING renewal charge in between (audit MON-02); the flip below
+    // accepts FAILED, so without this check the order would be extended twice:
+    // once from the balance, once here. Refuse and let the admin click again —
+    // the second click takes the right route.
+    if (pay.orderId) {
+      const cur = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM payments WHERE id = ${paymentId} FOR UPDATE`;
+      const lockedStatus = cur[0]?.status;
+      const deadCharge = lockedStatus === 'FAILED' || lockedStatus === 'CANCELLED' || lockedStatus === 'MANUAL_REVIEW';
+      const liveOrder = pay.order && pay.order.status !== 'NEW' && pay.order.status !== 'CANCELLED';
+      if (lockedStatus !== pay.status || (deadCharge && liveOrder)) {
+        throw new Error('This payment changed while you were confirming it — reload and try again.');
+      }
+    }
+
+    // A part-payment can only be accepted on a deposit: a balance credit is
+    // divisible, an order is not (an order that received less than its price
+    // is refunded, or confirmed in full by the admin's own decision).
+    if (receivedAmount !== undefined && pay.orderId) {
+      throw new Error('Amount received applies to balance deposits only — an order payment is confirmed in full or refunded.');
+    }
+    const invoiced = Number(pay.gross);
+    const credit = resolveDepositCredit(invoiced, pay.orderId ? undefined : receivedAmount);
+
     // Status-guarded flip: MANUAL_REVIEW (and FAILED) are also auto-settle
     // targets now (settleAwaitingPayment resurrect), so a finished IPN /
     // reconcile can settle this row between the read above and here. Keying the
@@ -87,7 +123,16 @@ export async function markPaymentPaid({
     // before crediting/assigning, so money moves exactly once (audit C5).
     const flip = await tx.payment.updateMany({
       where: { id: paymentId, status: { in: ['AWAITING', 'PENDING', 'FAILED', 'MANUAL_REVIEW'] } },
-      data: { status: 'CONFIRMED', confirmedAt: now, source, externalRef },
+      data: {
+        status: 'CONFIRMED', confirmedAt: now, source, externalRef,
+        // Part-paid deposit: the row now records what was really received, in
+        // the SAME guarded write as the status flip — so Revenue, the client's
+        // Billing row, the invoice and the ledger all carry one figure. The
+        // invoiced amount stays readable in the PAYMENT.CONFIRM log line.
+        // invoicedAmount keeps the original figure on the row and marks it for
+        // the reconciler's late-remainder watch (np-reconcile.ts).
+        ...(credit.partial ? { gross: credit.amount, net: Math.max(0, roundCents(credit.amount - Number(pay.fees))), invoicedAmount: invoiced } : {}),
+      },
     });
     if (flip.count === 0) throw new Error('This payment was just settled — reload to see its current state.');
 
@@ -292,10 +337,10 @@ export async function markPaymentPaid({
       // alert) flips the payment to CONFIRMED but credits NOTHING, and the
       // idempotency guard then makes it permanent (2026-08-07 review). All
       // ops are DB-only, so this stays inside the transaction.
-      const amount = Number(pay.gross);
+      const amount = credit.amount; // the full invoiced amount unless the admin stated a smaller received one
       const newBal = await creditBalance(tx, pay.clientId, amount);
       await tx.balanceLedgerEntry.create({
-        data: { userId: pay.clientId, op: 'TOPUP', amount, balanceAfter: newBal, refPaymentId: paymentId, note: `Deposit confirmed by ${actor.name ?? actor.id}` },
+        data: { userId: pay.clientId, op: 'TOPUP', amount, balanceAfter: newBal, refPaymentId: paymentId, note: `Deposit confirmed by ${actor.name ?? actor.id}${credit.partial ? ` · part payment of ${money(invoiced)} invoiced` : ''}` },
       });
       const existingInv = await tx.invoice.findUnique({ where: { paymentId } });
       if (!existingInv) {
@@ -309,9 +354,9 @@ export async function markPaymentPaid({
     }
 
     await log(tx, actor.id, 'PAYMENT.CONFIRM', 'PAYMENT', paymentId,
-      `Payment confirmed by ${actor.name ?? actor.id}${source ? ` · source=${source}` : ''}${externalRef ? ` · ref=${externalRef}` : ''}`);
+      `Payment confirmed by ${actor.name ?? actor.id}${source ? ` · source=${source}` : ''}${externalRef ? ` · ref=${externalRef}` : ''}${credit.partial ? ` · part payment: received ${money(credit.amount)} of ${money(invoiced)} invoiced — ${money(credit.amount)} credited` : ''}`);
 
-    return { ok: true };
+    return { ok: true, ...(pay.orderId ? {} : { credited: credit.amount, partial: credit.partial }) };
   });
   if (adminAlert) await sendAdminTelegram(adminAlert);
   for (const e of emailOutbox) await sendEmail(e);
@@ -345,18 +390,26 @@ export async function initiateRefund({
       include: { order: true },
     });
     if (!pay) throw new Error('Payment not found');
-    if (!pay.orderId) {
-      // A deposit's own TOPUP credit already sits on the balance — "refunding"
-      // it here would leave that credit in place while money also goes back
-      // externally. Balance corrections go through Adjust balance, which
-      // debits with a ledger entry.
-      throw new Error('Deposits are not refundable — use Adjust balance on the client instead.');
+    // Deposits (audit MON-01). A CREDITED deposit is not refundable here: its
+    // TOPUP credit already sits on the balance, so returning the money
+    // externally as well would pay it out twice — balance corrections go
+    // through Adjust balance, which debits with a ledger entry. A deposit
+    // PARKED in MANUAL_REVIEW is different: nothing was credited (the row can
+    // only reach MANUAL_REVIEW from AWAITING / FAILED / CANCELLED, never from
+    // CONFIRMED), so returning the funds is that queue's second exit, next to
+    // Mark paid. Without it a parked deposit the owner wants to send back
+    // could not be closed at all.
+    const isDeposit = !pay.orderId;
+    if (isDeposit && pay.status !== 'MANUAL_REVIEW') {
+      throw new Error('A credited deposit is not refundable — use Adjust balance on the client instead.');
     }
     if (!reason?.trim()) throw new Error('Reason required');
     // CONFIRMED/PAID = admin-initiated; REFUND_REQUESTED = executing a client's
     // request; MANUAL_REVIEW = funds on a dead charge (e.g. a cancelled order)
     // — refunding is that queue's exit (re-review C1/C3/C4).
-    if (!['CONFIRMED', 'PAID', 'REFUND_REQUESTED', 'MANUAL_REVIEW'].includes(pay.status)) {
+    const refundableFrom: ('CONFIRMED' | 'PAID' | 'REFUND_REQUESTED' | 'MANUAL_REVIEW')[] =
+      isDeposit ? ['MANUAL_REVIEW'] : ['CONFIRMED', 'PAID', 'REFUND_REQUESTED', 'MANUAL_REVIEW'];
+    if (!refundableFrom.includes(pay.status as (typeof refundableFrom)[number])) {
       throw new Error(`Cannot refund from status ${pay.status}`);
     }
 
@@ -371,14 +424,17 @@ export async function initiateRefund({
     // Status-guarded flip (optimistic concurrency): two admins double-clicking,
     // or a refund racing a settle — count 0 → somebody moved the row first.
     const flipped = await tx.payment.updateMany({
-      where: { id: paymentId, status: { in: ['CONFIRMED', 'PAID', 'REFUND_REQUESTED', 'MANUAL_REVIEW'] } },
+      // For a deposit the set is MANUAL_REVIEW only: if a late `finished`
+      // settled it (CONFIRMED + balance credited) since the read above, this
+      // matches 0 rows and no refund starts on money that is on the balance.
+      where: { id: paymentId, status: { in: refundableFrom } },
       data: { status: 'REFUND_IN_PROGRESS', refundedAmount: refundAmount, refundReason: reason.trim() },
     });
     if (flipped.count === 0) throw new Error('This payment was just updated — reload to see its current state.');
 
     await notify(tx, pay.clientId,
-      `Refund of ${money(refundAmount)} for ${pay.orderId} is being processed — we'll notify you when it's sent`,
-      'INFO', `/orders/${pay.orderId}`);
+      `Refund of ${money(refundAmount)} for ${pay.orderId ?? `deposit ${pay.id}`} is being processed — we'll notify you when it's sent`,
+      'INFO', pay.orderId ? `/orders/${pay.orderId}` : '/billing');
     await log(tx, actor.id, 'PAYMENT.REFUND_INITIATE', 'PAYMENT', paymentId,
       `Refund initiated ${money(refundAmount)} · ${reason.trim()} · actor=${actor.name ?? actor.id}`);
     return { ok: true, refundAmount };
@@ -430,7 +486,7 @@ export async function completeRefund({
     }
 
     await notify(tx, pay.clientId,
-      `Refund of ${money(refundAmount)} for ${pay.orderId} has been sent`,
+      `Refund of ${money(refundAmount)} for ${pay.orderId ?? `deposit ${pay.id}`} has been sent`,
       'SUCCESS', pay.orderId ? `/orders/${pay.orderId}` : '/billing');
     await log(tx, actor.id, 'PAYMENT.REFUND', 'PAYMENT', paymentId,
       `Refund completed ${money(refundAmount)} · proof=${proof.trim().slice(0, 120)} · actor=${actor.name ?? actor.id}`);
@@ -511,10 +567,12 @@ async function cancelOrderInTx(tx: Tx, { orderId, actor, reason, refund = 'revie
   });
   if (!ord) throw new Error('Order not found');
   if (ord.status === 'CANCELLED') throw new Error('Already cancelled');
-  // No-refund path: lock the order's payments before ANY write so this tx takes
-  // payments → order (settle's order) and never inverts against a concurrent
-  // settle on one of them.
-  if (refund === 'none') await tx.$queryRaw`SELECT id FROM payments WHERE "orderId" = ${orderId} FOR UPDATE`;
+  // Lock the order's payments before ANY write, on every path, so this tx
+  // takes payments → order — the order settle and the balance-renewal writers
+  // (lockOrderForRenewal) use. It was taken only on the no-refund path; the
+  // default path writes the order first and then AWAITING payment rows, which
+  // could deadlock against a balance renewal that holds those payment rows.
+  await tx.$queryRaw`SELECT id FROM payments WHERE "orderId" = ${orderId} FOR UPDATE`;
 
   const now = new Date();
   const wasPaid = ['PAID', 'CONFIRMED'].includes(ord.paymentStatus);
@@ -2641,6 +2699,12 @@ export async function clientRequestReplacement({
   });
 }
 
+// What the client reads when a payment already in flight forbids a renewal
+// from the balance. No "cancel it first": nothing lets a client cancel it.
+const RENEWAL_BLOCKED_COPY = (status: string) => status === 'AWAITING'
+  ? 'Your crypto payment for this renewal is being confirmed — no need to pay again.'
+  : 'A payment for this order is being verified — no need to pay again.';
+
 /** Client-initiated renewal. Direct execution when balance suffices, else returns a checkout redirect target. */
 export async function clientRenewOrder({ orderId, clientId }: { orderId: string; clientId: string }) {
   // Snapshot — branch decision happens outside the tx so we can return redirect data
@@ -2663,31 +2727,16 @@ export async function clientRenewOrder({ orderId, clientId }: { orderId: string;
   if (renewalClosed(o.expiresAt, liveCount, o.client, tierGrace, Date.now())) {
     throw new Error('This order has fully expired — start a new order to get fresh proxies.');
   }
-  // A charge on this order already carries funds under verification — taking
-  // balance now would charge twice for one term. The checkout and repay paths
-  // enforce the same rule (re-review C2).
-  // AWAITING mirrors handleRenewal / auto-renew (review R1): a crypto renewal
-  // in flight was priced (possibly with a one-cycle discount) — a one-click
-  // renewal on top would double-charge AND consume the cycle a second time.
-  // Scoped to STAMPED charges (renewalDiscountApplied non-null = renewal-
-  // originated): an AWAITING PURCHASE charge (manual-fulfillment override)
-  // is not a renewal in flight (R2). MANUAL_REVIEW stays broad — any funds
-  // under verification block a second charge.
-  const parkedPay = await prisma.payment.findFirst({
-    where: {
-      orderId,
-      OR: [
-        { status: 'MANUAL_REVIEW' },
-        { status: 'AWAITING', renewalDiscountApplied: { not: null } },
-      ],
-    },
-    select: { id: true, status: true },
-  });
-  if (parkedPay) {
-    throw new Error(parkedPay.status === 'AWAITING'
-      ? 'A renewal payment is already awaiting confirmation — complete or cancel it first.'
-      : 'A payment for this order is being verified — no need to pay again.');
-  }
+  // Money already moving on a charge of this order — funds under verification
+  // (MANUAL_REVIEW), or a crypto renewal the network is visibly confirming —
+  // taking balance now would charge twice for one term (re-review C2, R1).
+  // Only STAMPED (renewal-originated) awaiting charges count (R2).
+  //   An awaiting renewal charge with NO transfer seen does not block any more
+  //   (audit MON-02): the client was told to "complete or cancel it first" and
+  //   no client action cancels a renewal charge. It is retired inside the
+  //   transaction below; a late payment on it is credited to the balance.
+  const blockingPay = (await findRenewalInFlight(prisma, orderId)).find(blocksBalanceRenewal);
+  if (blockingPay) throw new Error(RENEWAL_BLOCKED_COPY(blockingPay.status));
   // No term — nothing to extend. Keyed on BOTH markers (R3): activatedAt null
   // = never delivered; expiresAt null with activatedAt set = the clock-held
   // state reprovisionRenewedOrder leaves after a short-pool renewal
@@ -2720,15 +2769,15 @@ export async function clientRenewOrder({ orderId, clientId }: { orderId: string;
     // uncommitted concurrent charge is invisible to it. With every renewal
     // writer taking this lock first, the second one waits and then SEES the
     // first one's committed charge.
-    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+    // Payment rows first, then the order row — see lockOrderForRenewal.
+    await lockOrderForRenewal(tx, orderId);
     // Re-check in-tx (R2): a concurrent checkout-crypto renewal could have
-    // inserted its AWAITING charge after the pre-tx guard above — committing
-    // this balance renewal on top would double-charge and double-consume.
-    const parkedNow = await tx.payment.findFirst({
-      where: { orderId, OR: [{ status: 'MANUAL_REVIEW' }, { status: 'AWAITING', renewalDiscountApplied: { not: null } }] },
-      select: { id: true },
-    });
-    if (parkedNow) throw new Error('A renewal payment is already awaiting confirmation — complete or cancel it first.');
+    // inserted its charge, or a transfer could have appeared on the awaiting
+    // one, after the pre-tx guard above. clearWayForBalanceRenewal reports
+    // that as a blocker; otherwise it retires the abandoned charge (MON-02).
+    // Any throw further down rolls the retire back with the rest.
+    const way = await clearWayForBalanceRenewal(tx, orderId, 'one-click renewal');
+    if (way.blockedBy) throw new Error(RENEWAL_BLOCKED_COPY(way.blockedBy.status));
     const payId = await nextPaymentIdInTx(tx);
     // $0 renewal (100% per-order grant or 100% client discount): nothing to
     // debit — debitBalance treats <= 0 as invalid and would crash the renewal

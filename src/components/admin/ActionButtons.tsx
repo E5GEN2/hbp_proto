@@ -43,22 +43,22 @@ function useAction<T extends (...args: any[]) => Promise<any>>(fn: T) {
 
 /* ─── PAYMENT BUTTONS ──────────────────────────────────────────────── */
 
-export function MarkPaidButton({ paymentId, label = 'Mark paid', paymentLabel }: { paymentId: string; label?: string; paymentLabel?: string }) {
+export function MarkPaidButton({ paymentId, label = 'Mark paid', paymentLabel, depositInvoiced }: { paymentId: string; label?: string; paymentLabel?: string; depositInvoiced?: number }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button className="btn primary" onClick={() => setOpen(true)}>{label}</button>
-      <MarkPaidModal open={open} onClose={() => setOpen(false)} paymentId={paymentId} paymentLabel={paymentLabel} />
+      <MarkPaidModal open={open} onClose={() => setOpen(false)} paymentId={paymentId} paymentLabel={paymentLabel} depositInvoiced={depositInvoiced} />
     </>
   );
 }
 
-export function RefundButton({ paymentId, amount }: { paymentId: string; amount: number }) {
+export function RefundButton({ paymentId, amount, neverCredited = false }: { paymentId: string; amount: number; neverCredited?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button className="btn danger" onClick={() => setOpen(true)}>Refund</button>
-      <RefundModal open={open} onClose={() => setOpen(false)} paymentId={paymentId} maxAmount={amount} />
+      <RefundModal open={open} onClose={() => setOpen(false)} paymentId={paymentId} maxAmount={amount} neverCredited={neverCredited} />
     </>
   );
 }

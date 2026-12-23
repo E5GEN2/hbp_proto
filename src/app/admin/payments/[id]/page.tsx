@@ -16,8 +16,10 @@ const CONFIRMABLE = ['AWAITING', 'PENDING', 'FAILED', 'MANUAL_REVIEW'];
 // REFUND_REQUESTED = client's request awaiting execution. MANUAL_REVIEW =
 // funds landed on a dead charge; the manual-refund flow is that queue's exit.
 // Refunds are two-step (owner 2026-08-12): initiate → admin returns the money
-// externally → complete with proof. Deposits are not refundable (the action
-// itself refuses TOPUP rows — use Adjust balance).
+// externally → complete with proof. A CREDITED deposit is not refundable (its
+// money is on the balance — use Adjust balance); a deposit PARKED in
+// MANUAL_REVIEW was never credited, so Refund is one of its two exits
+// (audit MON-01). initiateRefund enforces the same rule.
 const REFUNDABLE = ['CONFIRMED', 'PAID', 'REFUND_REQUESTED', 'MANUAL_REVIEW'];
 const REFUND_COMPLETABLE = ['REFUND_IN_PROGRESS'];
 
@@ -30,6 +32,20 @@ export default async function PaymentDetail(props: { params: Promise<{ id: strin
   });
   if (!p) notFound();
 
+  // What the processor reported about funds on this charge (part payment, or
+  // funds on a dead charge). Until now this figure lived only in the ops
+  // Telegram alert and in the activity log — the admin deciding between Mark
+  // paid and Refund needs it next to the buttons (audit MON-01).
+  // The newest line that carries FIGURES is shown: when the sweep parks a
+  // part-paid charge at 72 h it adds its own PAYMENT.PARTIAL line without
+  // amounts, which would otherwise hide the "received X of Y" line.
+  const fundsWhere = { objectType: 'PAYMENT' as const, objectId: p.id, action: 'PAYMENT.PARTIAL' };
+  const fundsNote =
+    await prisma.log.findFirst({ where: { ...fundsWhere, detail: { contains: 'received' } }, orderBy: { at: 'desc' }, select: { detail: true, at: true } })
+    ?? await prisma.log.findFirst({ where: fundsWhere, orderBy: { at: 'desc' }, select: { detail: true, at: true } });
+  // Deposit confirmed as a part payment: gross is what was received.
+  const invoiced = p.invoicedAmount == null ? null : Number(p.invoicedAmount);
+
   const statusChip = PAY_CHIP[p.status] ?? 'expired';
   const statusLabel = PAY_LABEL[p.status] ?? p.status;
   const orderOverridden = !!p.order?.manualFulfillmentOverride;
@@ -41,15 +57,24 @@ export default async function PaymentDetail(props: { params: Promise<{ id: strin
   const refunded = Number(p.refundedAmount ?? 0) > 0
     ? Number(p.refundedAmount)
     : (p.status === 'REFUNDED' ? gross : 0);
-  const netAfterRefunds = Math.max(0, net - refunded);
+  // Returned straight from manual review: the payment was never confirmed, so
+  // the invoiced gross was never received — nothing was kept.
+  const neverConfirmed = p.confirmedAt === null && (p.status === 'REFUND_IN_PROGRESS' || p.status === 'REFUNDED');
+  const netAfterRefunds = neverConfirmed ? 0 : Math.max(0, net - refunded);
+  // Mark paid on a dead charge of a LIVE order does not extend the order: the
+  // settle path credits the invoiced amount to the balance (approach A).
+  const liveOrderCharge = !!p.order && p.order.status !== 'NEW' && p.order.status !== 'CANCELLED';
 
   // Header actions — real wired actions only, canon grouping/order.
   // (Resend receipt stays an unwired Stage-1.5 stub, so it's omitted.
   //  Download invoice is REAL now — audit B-8, admin-only PDF.)
   const noteBtn = <AddNoteToolbar key="note" objectType="PAYMENT" objectId={p.id} label="Add note" />;
-  const markPaidBtn = <MarkPaidButton key="paid" paymentId={p.id} paymentLabel={`${p.provider} · ${money(gross)}`} />;
-  // Deposits (TOPUP) are not refundable — hide the affordance entirely.
-  const refundBtn = p.kind !== 'TOPUP' ? <RefundButton key="refund" paymentId={p.id} amount={gross} /> : null;
+  // Keyed on orderId, like the server (markPaymentPaid / initiateRefund).
+  const isDeposit = !p.orderId;
+  const markPaidBtn = <MarkPaidButton key="paid" paymentId={p.id} paymentLabel={`${p.provider} · ${money(gross)}`} depositInvoiced={isDeposit ? gross : undefined} />;
+  // A credited deposit is not refundable — hide the affordance. A deposit
+  // parked in MANUAL_REVIEW keeps it: nothing was credited.
+  const refundBtn = !isDeposit || p.status === 'MANUAL_REVIEW' ? <RefundButton key="refund" paymentId={p.id} amount={gross} neverCredited={p.status === 'MANUAL_REVIEW'} /> : null;
   const completeRefundBtn = <CompleteRefundButton key="complete-refund" paymentId={p.id} amount={refunded > 0 ? refunded : gross} />;
   const invoiceBtn = p.invoice
     ? <a key="invoice" className="btn" href={`/api/admin/invoices/${p.invoice.id}/pdf`}>Download invoice</a>
@@ -104,6 +129,21 @@ export default async function PaymentDetail(props: { params: Promise<{ id: strin
               {/* Payment Summary — identity, processing, financials */}
               <div className="panel">
                 <div className="panel-header"><span className="panel-title">Payment summary</span></div>
+                {fundsNote && (p.status === 'MANUAL_REVIEW' || invoiced !== null || p.status === 'REFUND_IN_PROGRESS' || p.status === 'REFUNDED') && (
+                  <div style={{ background: 'var(--warning-dim)', padding: '10px 14px', borderRadius: 'var(--radius-md)', margin: '12px 16px 4px', fontSize: 12.5, lineHeight: 1.6 }}>
+                    <strong>Funds reported by the processor</strong> · {fmtAdminStamp(fundsNote.at)}
+                    <div>{fundsNote.detail}</div>
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      {invoiced !== null
+                        ? `Confirmed as a part payment: ${money(gross)} credited of ${money(invoiced)} invoiced. If the rest arrives, add it with Adjust balance on the client.`
+                        : isDeposit
+                        ? 'Mark paid credits the balance — enter the amount received if it is less than the invoice. Refund sends the funds back; nothing was credited.'
+                        : liveOrderCharge
+                        ? `Mark paid credits the FULL invoiced amount (${money(gross)}) to the client balance and does not extend the order — use it only when the full amount arrived. For a part payment use Refund, or refund and add the received amount with Adjust balance.`
+                        : 'Mark paid accepts the payment in full. Refund sends the funds back.'}
+                    </div>
+                  </div>
+                )}
                 <div className="kv">
                   <div className="kv-row"><span className="kv-key">Payment ID</span><span className="kv-val">{p.id}</span></div>
                   <div className="kv-row"><span className="kv-key">Type</span><span className="kv-val">{p.kind === 'TOPUP' ? 'Balance deposit' : 'Order payment'}</span></div>
@@ -116,7 +156,8 @@ export default async function PaymentDetail(props: { params: Promise<{ id: strin
                   {p.order && p.renewalDiscountApplied === null && Math.abs(p.createdAt.getTime() - p.order.createdAt.getTime()) < 300_000 && (p.order.discountPct > 0 || (p.order.discountAmount != null && Number(p.order.discountAmount) > 0)) && (
                     <div className="kv-row"><span className="kv-key">Discount</span><span className="kv-val" style={{ color: 'var(--success)' }}>{p.order.discountPct > 0 ? `−${p.order.discountPct}%` : `−${money(Number(p.order.discountAmount))}`} <span className="muted">· gross is post-discount</span></span></div>
                   )}
-                  <div className="kv-row"><span className="kv-key">Gross</span><span className="kv-val">{money(gross)}</span></div>
+                  {invoiced !== null && <div className="kv-row"><span className="kv-key">Invoiced</span><span className="kv-val">{money(invoiced)} <span className="muted">· part payment accepted</span></span></div>}
+                  <div className="kv-row"><span className="kv-key">{invoiced !== null ? 'Received (gross)' : neverConfirmed ? 'Invoiced (never confirmed)' : 'Gross'}</span><span className="kv-val">{money(gross)}</span></div>
                   <div className="kv-row"><span className="kv-key">Provider fees</span><span className="kv-val">−{money(fees)}</span></div>
                   {refunded > 0 && <div className="kv-row"><span className="kv-key">Refunds</span><span className="kv-val">−{money(refunded)}</span></div>}
                   <div className="kv-row"><span className="kv-key">Net</span><span className="kv-val">{money(refunded > 0 ? netAfterRefunds : net)}</span></div>

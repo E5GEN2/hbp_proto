@@ -11,7 +11,9 @@ import { money } from '@/lib/money';
 import { debitBalance, InsufficientBalance } from '@/lib/balance';
 import { npEnabled, npCreatePayment, npCoin, CRYPTO_MIN_USD, type NpDirectPayment } from '@/lib/nowpayments';
 import { reprovisionRenewedOrder } from '@/lib/transitions';
-import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
+import { loadTierGraceHours, renewalClosed, effectiveGraceHours } from '@/lib/grace';
+import { autoReleaseEnabled } from '@/lib/runtime-flags';
+import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWayForBalanceRenewal, tooLateForNewCharge, TOO_LATE_COPY } from '@/lib/renewal-charge';
 import { sendAdminTelegram, adminNewOrderAlert } from '@/lib/telegram';
 import { appUrl } from '@/lib/app-url';
 
@@ -460,7 +462,13 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
   // One pending renewal payment at a time — a second POST while crypto is
   // awaiting confirmation must not stack another charge. Scoped to STAMPED
   // (renewal-originated) charges (R3, matches clientRenewOrder/auto-renew).
-  const pending = await prisma.payment.findFirst({ where: { orderId: order.id, status: 'AWAITING', renewalDiscountApplied: { not: null } } });
+  //   Paying from the BALANCE is the exception (audit MON-02, same rule as
+  //   auto-renew and the one-click renewal): an unpaid crypto renewal charge
+  //   on which no transfer was seen does not block it — it is retired inside
+  //   the transaction below. Only a charge with funds on the way blocks.
+  const pending = paymentMethod === 'balance'
+    ? (await findRenewalInFlight(prisma, order.id)).find(blocksBalanceRenewal) ?? null
+    : await prisma.payment.findFirst({ where: { orderId: order.id, status: 'AWAITING', renewalDiscountApplied: { not: null } } });
   if (pending) {
     // orderId → CheckoutFlow's 409 handler routes to /checkout?resume=… where
     // the payment-aware panel re-opens the pending charge (review find).
@@ -471,6 +479,14 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
   // order whose PURCHASE charge is still AWAITING under manual-fulfillment
   // override) would die on the index — 409 with honest copy instead.
   if (paymentMethod === 'crypto') {
+    // Past grace the proxies are bound only by a short hold on an earlier
+    // unpaid charge (audit LC-04); a new charge does not restart that clock.
+    const graceEnd = order.expiresAt.getTime() + effectiveGraceHours(order.client, tierGrace) * 3_600_000;
+    // With auto-release switched off nothing releases the proxies, so there
+    // is no clock to protect and the renewal stays open (custom contracts).
+    if (await autoReleaseEnabled() && tooLateForNewCharge(graceEnd, Date.now())) {
+      return NextResponse.json({ error: TOO_LATE_COPY }, { status: 400 });
+    }
     const anyAwaiting = await prisma.payment.findFirst({ where: { orderId: order.id, status: 'AWAITING' }, select: { id: true } });
     if (anyAwaiting) {
       return NextResponse.json({ error: `A payment (${anyAwaiting.id}) on this order is already awaiting confirmation — complete or cancel it first.`, orderId: order.id }, { status: 409 });
@@ -525,12 +541,19 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
     // clientRenewOrder: an uncommitted concurrent renewal is invisible to
     // plain reads under READ COMMITTED; the lock makes the loser wait and
     // then SEE the winner's committed charge in the re-check below.
-    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} FOR UPDATE`;
-    const parkedNow = await tx.payment.findFirst({
-      where: { orderId: order.id, OR: [{ status: 'MANUAL_REVIEW' }, { status: 'AWAITING', renewalDiscountApplied: { not: null } }] },
-      select: { id: true },
-    });
-    if (parkedNow) throw new Error('RENEWAL_RACE');
+    //   Balance: payment rows first, then the order (lockOrderForRenewal —
+    //   the order settle uses), because this path may retire an unpaid crypto
+    //   renewal charge and must not race a settle on it.
+    if (paymentMethod === 'balance') {
+      await lockOrderForRenewal(tx, order.id);
+    } else {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} FOR UPDATE`;
+      const parkedNow = await tx.payment.findFirst({
+        where: { orderId: order.id, OR: [{ status: 'MANUAL_REVIEW' }, { status: 'AWAITING', renewalDiscountApplied: { not: null } }] },
+        select: { id: true },
+      });
+      if (parkedNow) throw new Error('RENEWAL_RACE');
+    }
     // Peer-writer double-extend guard: a balance renewal (auto-renew from a
     // top-up, another rail, or a stale form) may have moved expiresAt between the
     // pre-tx snapshot and this row lock — the pending-charge guard above can't see
@@ -540,6 +563,13 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
     const lockedExpiry = await tx.order.findUnique({ where: { id: order.id }, select: { expiresAt: true } });
     if (lockedExpiry?.expiresAt?.getTime() !== order.expiresAt?.getTime()) {
       throw new Error("This order's expiry just changed — reload and renew from its current date.");
+    }
+    if (paymentMethod === 'balance') {
+      // Under the locks: a charge with funds on the way (or under review)
+      // still blocks; an abandoned one is retired — a late payment on it is
+      // credited to the balance.
+      const way = await clearWayForBalanceRenewal(tx, order.id, 'checkout renewal');
+      if (way.blockedBy) throw new Error('RENEWAL_RACE');
     }
     await tx.payment.create({
       data: {

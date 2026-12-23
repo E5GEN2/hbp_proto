@@ -30,6 +30,11 @@ function notifId() {
 // race and already moved the payment out of a settleable state. Rolls the tx
 // back so we never credit/assign twice; the caller turns it into {already}.
 class AlreadySettled extends Error {}
+// Thrown inside the renewal settle when the charge stopped being AWAITING
+// between the read at the top of settleAwaitingPayment and the transaction —
+// it was retired (a balance renewal superseded it, or repay replaced it) or
+// parked. Such a charge is a RESURRECTED one and takes approach A.
+class DiedMeanwhile extends Error {}
 
 export async function settleAwaitingPayment(paymentId: string, via: string, opts?: { resurrectFailed?: boolean }): Promise<SettleResult> {
   const payment = await prisma.payment.findUnique({ where: { id: paymentId }, include: { client: true } });
@@ -187,6 +192,16 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     let reproShort = false;
     try {
     await prisma.$transaction(async tx => {
+      // This branch runs for a charge that was AWAITING when it was read above.
+      // Take the payment row lock and look again: a balance renewal may have
+      // RETIRED this charge in between (auto-renew / one-click renewal — audit
+      // MON-02 — hold this lock while they do it; repay retires the same way).
+      // guardedConfirm alone would not notice: FAILED is in its settleable set,
+      // so it would confirm the retired charge and extend an order that was
+      // just renewed from the balance — two terms for one decision. A charge
+      // that is no longer AWAITING is a resurrected one: credit it instead.
+      const cur = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM payments WHERE id = ${payment.id} FOR UPDATE`;
+      if (cur[0]?.status !== 'AWAITING') throw new DiedMeanwhile();
       await guardedConfirm(tx);
       const invoiceId = await nextInvoiceId();
       await tx.invoice.create({
@@ -271,6 +286,14 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     });
     } catch (e) {
       if (e instanceof AlreadySettled) return { ok: true, already: true };
+      if (e instanceof DiedMeanwhile) {
+        // Only a caller that may revive dead charges (IPN / reconcile / admin)
+        // credits it now; creditRenewalChargeToBalance is idempotent through
+        // the same guarded flip (a row already CONFIRMED → {already}). Any
+        // other caller leaves it for the reconciler's next tick.
+        if (opts?.resurrectFailed === true) return creditRenewalChargeToBalance(payment, order.id, via, guardedConfirm, now);
+        return { ok: true, already: true };
+      }
       throw e;
     }
     await sendEmail({ to: clientEmail, ...orderRenewedEmail(order.id, newExpiry ? fmtDate(newExpiry) : (reproShort ? 'starts when your proxies are assigned' : fmtDate(now))) });

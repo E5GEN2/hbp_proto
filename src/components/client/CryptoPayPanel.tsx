@@ -259,6 +259,15 @@ export function CryptoPayPanel({ pay, amountUsd, title = 'Complete your payment'
           onSettled();
           return;
         }
+        // Being refunded / refunded: funds DID arrive and are going back. The
+        // dead view below ("no transfer was detected… get a fresh address")
+        // would be false — the server page has the right screen, so load it.
+        if ((j.status === 'REFUND_REQUESTED' || j.status === 'REFUND_IN_PROGRESS' || j.status === 'REFUNDED') && !settledRef.current) {
+          settledRef.current = true;
+          clearInterval(t);
+          window.location.reload();
+          return;
+        }
         setReview(j.status === 'MANUAL_REVIEW');
         setDead(j.status ? j.status !== 'AWAITING' && j.status !== 'CONFIRMED' && j.status !== 'MANUAL_REVIEW' : false);
       } catch { /* network blip — keep polling */ }

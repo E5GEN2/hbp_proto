@@ -15,6 +15,10 @@ export type BillingRowInput = {
   refundedAmount: number | null;
   createdAt: Date;
   refundedAt: Date | null;
+  /** Pass it when known. A refund of a payment that was NEVER confirmed
+      (returned from manual review, e.g. a part-paid deposit) has no "of $X
+      paid" note: the client did not pay the invoiced $X. */
+  confirmedAt?: Date | null;
 };
 
 export type BillingRowView = {
@@ -52,7 +56,7 @@ export function billingRowView(p: BillingRowInput): BillingRowView {
     // figure is the amount being returned, not yet received.
     amount: (refunded ? '+ ' : '') + money(part),
     positive: refunded,
-    amountNote: partial ? `of ${money(p.gross)} paid` : null,
+    amountNote: partial && p.confirmedAt !== null ? `of ${money(p.gross)} paid` : null,
     refundedAt: refunded ? p.refundedAt : null,
   };
 }

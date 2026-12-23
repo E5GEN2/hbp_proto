@@ -371,6 +371,14 @@ model Payment {
   gross           Decimal       @db.Decimal(10, 2)
   fees            Decimal       @default(0) @db.Decimal(10, 2)
   net             Decimal       @db.Decimal(10, 2)
+  // Set ONLY when an admin confirmed a deposit as a part payment (MON-01):
+  // the amount originally invoiced, while gross/net hold what was received.
+  // Also the marker np-reconcile uses to watch for a late remainder.
+  invoicedAmount  Decimal?      @db.Decimal(10, 2)
+  // Late-remainder watch for such a row: NOWPayments' actually_paid (crypto
+  // units) already accounted for. NULL = not polled yet. An increase means
+  // more money arrived on the address after the part payment was confirmed.
+  npPaidSeen      Decimal?      @db.Decimal(36, 18)
   status          PaymentStatus
   refundedAmount  Decimal?      @db.Decimal(10, 2)
   // Manual-refund flow (owner decision 2026-08-12): refunds are returned by an

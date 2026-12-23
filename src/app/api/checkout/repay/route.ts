@@ -7,8 +7,10 @@ import { nextPaymentId } from '@/lib/id';
 import { enabledProviders } from '@/lib/runtime-flags';
 import { npEnabled, npCreatePayment, npCoin, CRYPTO_MIN_USD, type NpDirectPayment } from '@/lib/nowpayments';
 import { renewalPricing } from '@/lib/renewal';
-import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
+import { loadTierGraceHours, renewalClosed, effectiveGraceHours } from '@/lib/grace';
 import { money } from '@/lib/money';
+import { autoReleaseEnabled } from '@/lib/runtime-flags';
+import { renewalChargeSuperseded, tooLateForNewCharge, TOO_LATE_COPY } from '@/lib/renewal-charge';
 
 const Schema = z.object({
   orderId: z.string().optional(),
@@ -172,6 +174,15 @@ export async function POST(req: Request) {
     if (renewalClosed(order.expiresAt, liveCount, order.client, tierGrace, Date.now())) {
       return NextResponse.json({ error: 'This order has fully expired — start a new order to get fresh proxies.' }, { status: 400 });
     }
+    // The proxies are still bound only because an earlier unpaid charge holds
+    // them for a short time (audit LC-04), and a re-issue does not restart
+    // that clock. Do not hand out an address that cannot be paid in time.
+    const graceEnd = order.expiresAt!.getTime() + effectiveGraceHours(order.client, tierGrace) * 3_600_000;
+    // With auto-release switched off nothing releases the proxies, so there
+    // is no clock to protect and the renewal stays open (custom contracts).
+    if (await autoReleaseEnabled() && tooLateForNewCharge(graceEnd, Date.now())) {
+      return NextResponse.json({ error: TOO_LATE_COPY }, { status: 400 });
+    }
   }
 
   // Funds already attached to a charge on this order (under verification) — a
@@ -204,6 +215,14 @@ export async function POST(req: Request) {
       select: { id: true },
     });
     if (!hadDirect) return NextResponse.json({ error: 'Nothing to re-issue for this order.' }, { status: 400 });
+    // The dead charge was superseded: the order was renewed another way after
+    // it was opened (usually from the balance, which retires an unpaid crypto
+    // renewal charge — audit MON-02). Re-issuing it would sell a second term
+    // to a client who only followed the "payment window closed" recovery.
+    // A new renewal starts from the order page (/api/checkout/place).
+    if (!isNewOrder && await renewalChargeSuperseded(prisma, order.id)) {
+      return NextResponse.json({ error: 'This order was already renewed — open the order to see its new expiry.', renewed: true }, { status: 409 });
+    }
   }
 
   // NEW order → the original amount; renewal → the same discounted price the
@@ -325,6 +344,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'A payment for this order is being verified — no need to pay again.' }, { status: 409 });
     }
     if (e?.message === 'REPAY_RACE' || e?.code === 'P2002') {
+      // The charge this request meant to replace is no longer awaiting. One
+      // cause is a balance renewal that retired it and extended the order
+      // (audit MON-02) — then "a payment is awaiting" would be false.
+      if (!isNewOrder) {
+        const cur = await prisma.order.findUnique({ where: { id: order.id }, select: { expiresAt: true } });
+        if (cur?.expiresAt?.getTime() !== order.expiresAt?.getTime()) {
+          return NextResponse.json({ error: 'This order was already renewed — open the order to see its new expiry.', renewed: true }, { status: 409 });
+        }
+      }
       return NextResponse.json({ error: 'A payment is already awaiting confirmation for this order.' }, { status: 409 });
     }
     if (e?.message === 'REPAY_RENEWED') {

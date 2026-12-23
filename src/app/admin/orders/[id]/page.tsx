@@ -341,7 +341,7 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
   const refundBtn = inProgressPay
     ? <CompleteRefundButton key="refund" paymentId={inProgressPay.id} amount={Number(inProgressPay.refundedAmount ?? inProgressPay.gross)} />
     : refundablePay
-    ? <RefundButton key="refund" paymentId={refundablePay.id} amount={Number(refundablePay.gross)} />
+    ? <RefundButton key="refund" paymentId={refundablePay.id} amount={Number(refundablePay.gross)} neverCredited={refundablePay.status === 'MANUAL_REVIEW'} />
     : null;
 
   // The cross-cutting "no refund" exit (owner ask 2026-09-04): resolvable from

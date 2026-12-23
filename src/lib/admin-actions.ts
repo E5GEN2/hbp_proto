@@ -9,6 +9,7 @@ import * as T from './transitions';
 import { listAssignCandidates } from './provisioning';
 import { prisma } from './prisma';
 import { settleAwaitingPayment } from './settle-payment';
+import { stampPaidBaseline } from './np-reconcile';
 
 async function getAdminActor() {
   const session = await getServerSession(authOptions);
@@ -27,7 +28,7 @@ function bust() {
   revalidatePath('/catalog');
 }
 
-export const markPaidAction = guarded(async function markPaidAction(paymentId: string, source: string, externalRef?: string) {
+export const markPaidAction = guarded(async function markPaidAction(paymentId: string, source: string, externalRef?: string, receivedAmount?: number) {
   const actor = await getAdminActor();
   // Approach A (owner decision 2026-08-28, resurrect double-extend fix): a
   // RESURRECTED renewal charge (a dead FAILED/CANCELLED/MANUAL_REVIEW charge on
@@ -39,6 +40,11 @@ export const markPaidAction = guarded(async function markPaidAction(paymentId: s
   // (a live charge the admin is confirming → extend), NEW-order charges
   // (activate), CANCELLED-order charges (its own guard) and deposits (credit).
   const pay = await prisma.payment.findUnique({ where: { id: paymentId }, select: { status: true, orderId: true } });
+  // "Amount received" is a deposit-only input (MON-01). Refuse it here too, so
+  // an order charge routed to the settle path below can never drop it silently.
+  if (receivedAmount !== undefined && pay?.orderId) {
+    throw new Error('Amount received applies to balance deposits only — an order payment is confirmed in full or refunded.');
+  }
   if (pay?.orderId && (pay.status === 'FAILED' || pay.status === 'CANCELLED' || pay.status === 'MANUAL_REVIEW')) {
     const ord = await prisma.order.findUnique({ where: { id: pay.orderId }, select: { status: true } });
     if (ord && ord.status !== 'NEW' && ord.status !== 'CANCELLED') {
@@ -47,7 +53,10 @@ export const markPaidAction = guarded(async function markPaidAction(paymentId: s
       return r;
     }
   }
-  const r = await T.markPaymentPaid({ paymentId, actor, source, externalRef });
+  const r = await T.markPaymentPaid({ paymentId, actor, source, externalRef, receivedAmount });
+  // Part payment accepted: remember what NOWPayments had received at this
+  // moment, so the reconciler can tell when MORE arrives (np-reconcile.ts).
+  if ('partial' in r && r.partial) await stampPaidBaseline(paymentId);
   bust();
   return r;
 });
@@ -55,6 +64,9 @@ export const markPaidAction = guarded(async function markPaidAction(paymentId: s
 export const initiateRefundAction = guarded(async function initiateRefundAction(paymentId: string, amount: number, reason: string) {
   const actor = await getAdminActor();
   const r = await T.initiateRefund({ paymentId, actor, amount, reason });
+  // The refund closes the payment but not its NOWPayments address — same
+  // baseline, so later funds on it are noticed.
+  await stampPaidBaseline(paymentId);
   bust();
   return r;
 });

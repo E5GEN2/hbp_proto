@@ -21,6 +21,7 @@ import { CompletePaymentActions } from './CompletePaymentActions';
 import { ResumePayPanel, DepositResumePanel } from './ResumePayPanel';
 import { DepositSuccess } from './DepositSuccess';
 import type { PayPanelData } from '@/components/client/CryptoPayPanel';
+import { renewalChargeSuperseded } from '@/lib/renewal-charge';
 
 // Payment row → the client pay panel's props (direct in-portal payments only).
 function toPanelData(p: { id: string; payCurrency: string | null; payAmount: any; payAddress: string | null; payinExtraId: string | null; payExpiresAt: Date | null }): PayPanelData {
@@ -189,6 +190,30 @@ export default async function CheckoutPage(
           </>
         );
       }
+      // Being refunded / refunded — a deposit parked for review whose funds the
+      // admin sends back (MON-01). The generic "it was not completed" screen
+      // below would be false: the client's money did arrive.
+      if (pay.status === 'REFUND_IN_PROGRESS' || pay.status === 'REFUND_REQUESTED' || pay.status === 'REFUNDED') {
+        const done = pay.status === 'REFUNDED';
+        const back = money(Number(pay.refundedAmount ?? pay.gross));
+        return (
+          <>
+            <ClientTopbar breadcrumb={[{ label: 'Billing', href: '/billing' }, { label: 'Deposit' }]} balance={Number(me.balance)} />
+            <main style={{ padding: 24, maxWidth: 720, margin: '0 auto' }}>
+              <div className="panel" style={{ padding: 24 }}>
+                <h2 style={{ marginTop: 0, color: 'var(--text)' }}>{done ? 'This deposit was refunded' : 'This deposit is being returned to you'}</h2>
+                <p style={{ color: 'var(--muted)' }}>
+                  {done
+                    ? <>{back} from deposit <span className="mono">{pay.id}</span> was sent back to you. It was not added to your balance.</>
+                    : <>{back} from deposit <span className="mono">{pay.id}</span> is being sent back to you — you&rsquo;ll be notified when it&rsquo;s sent. It is not added to your balance.</>}
+                  {' '}Questions? Message <a href={TELEGRAM_SUPPORT_URL} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-text)' }}>support on Telegram</a>.
+                </p>
+                <Link href="/billing" className="btn primary">Back to billing</Link>
+              </div>
+            </main>
+          </>
+        );
+      }
       // Cancelled (or crypto off) — nothing to resume in-portal.
       return (
         <>
@@ -312,7 +337,11 @@ export default async function CheckoutPage(
     // Dead direct charge (fixed-rate window expired) → recovery surface with a
     // fresh address via /api/checkout/repay. Gated on the same provider
     // toggles as new charges — otherwise the picker is a dead end.
-    const hadDirect = !awaiting && (isNewOrder || resumeOrder.plan.renewalAllowed) && resumeOrder.status !== 'CANCELLED' && resumeOrder.status !== 'PENDING_RENEWAL'
+    // …but not for a renewal charge that was superseded: the order was renewed
+    // another way after it (usually from the balance, which retires the
+    // charge — MON-02). "Get a fresh address" there would sell a second term.
+    const superseded = !awaiting && !isNewOrder && await renewalChargeSuperseded(prisma, resumeOrder.id);
+    const hadDirect = !awaiting && !superseded && (isNewOrder || resumeOrder.plan.renewalAllowed) && resumeOrder.status !== 'CANCELLED' && resumeOrder.status !== 'PENDING_RENEWAL'
       ? await prisma.payment.findFirst({
           where: { orderId: resumeOrder.id, provider: 'NOWPayments', status: 'FAILED', payAddress: { not: null } },
           select: { id: true },

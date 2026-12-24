@@ -180,7 +180,7 @@ export default async function AdminLogsPage(props: { searchParams: Promise<Recor
                       <td className="col-status"><span className={`role-chip ${roleSlug}`}>{roleLabel}</span></td>
                       <td className="col-status"><span className={`chip ${chipCls}`}>{l.action}</span></td>
                       <td className="col-id">
-                        {path && l.objectId
+                        {path && l.objectId && l.action !== 'CLIENT.DELETE'
                           ? <Link href={`/admin/${path}/${l.objectId}`} className="td-link">{l.objectId}</Link>
                           : l.objectId ? <span>{l.objectId}</span> : <span className="muted">—</span>}
                       </td>

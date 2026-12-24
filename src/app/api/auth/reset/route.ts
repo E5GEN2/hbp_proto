@@ -61,7 +61,7 @@ export async function POST(req: Request) {
   // in now: drop the failures this address collected while the account was
   // held, and the account's short-term attempt count.
   clearRateLimit(loginIpKey(ip));
-  clearRateLimit(loginAccountKey(row.user.email));
+  clearRateLimit(loginAccountKey(row.userId));
 
   await sendEmail({ to: row.user.email, ...passwordChangedEmail() });
 

@@ -7,8 +7,9 @@ import { AUTH_LOGIN, AUTH_LOGIN_FAILED, loginDetail, loginFailedDetail, loginUa 
 import { sendAdminTelegram, adminSignInAlert, adminLoginThrottleAlert, adminBurstAlert } from './telegram';
 import {
   AUTH_LOGIN_THROTTLED, BURST_WINDOW_MS, BurstMeter, KNOWN_IP_MS, LOGIN_ACCT_DAY_MAX, LOGIN_ACCT_DAY_MS,
+  CHANGE_DETAIL_PREFIX, KNOWN_AFTER_CHANGE_MS,
   LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS, LOGIN_FAILED_BURST_ALERT, LOGIN_FAILED_HOUR_ALERT, RESET_DETAIL_PREFIX,
-  THROTTLE_ALERTS_PER_HOUR, knownIpPrefix, loginAccountKey, loginIpKey, normalizeIp,
+  THROTTLE_ALERTS_PER_HOUR, knownIpPrefix, loginAccountKey, loginGhostKey, loginIpKey, normalizeIp,
   throttleMessage, throttleWhy, throttledDetail, type AccountThrottle,
 } from './abuse-guard';
 import { emailEnabled } from './email';
@@ -38,21 +39,25 @@ async function isKnownIp(userId: string, ip: string): Promise<boolean> {
   const prefix = knownIpPrefix(ip);
   if (!prefix) return false;
   const since = new Date(Date.now() - KNOWN_IP_MS);
-  // A completed reset means somebody else may have had the password, so
-  // sign-ins before it no longer vouch for an address. The reset row itself
-  // does: finishing a reset proves the mailbox, and that address may sign in
-  // at once — the way out for an owner on a new network while the account is
-  // being hammered.
-  const lastReset = await prisma.log.findFirst({
-    where: { objectType: 'AUTH', objectId: userId, action: 'AUTH.PASSWORD_RESET', at: { gte: since } },
+  // A new password — by reset link or in Settings — means somebody else may
+  // have had the old one, so sign-ins before it no longer vouch for an
+  // address. The row of the reset / change itself does: it proves the mailbox
+  // or the current password, and that address may sign in at once — the way
+  // out for an owner on a new network while the account is being hammered.
+  const lastChange = await prisma.log.findFirst({
+    where: { objectType: 'AUTH', objectId: userId, action: { in: ['AUTH.PASSWORD_RESET', 'AUTH.PASSWORD_CHANGE'] }, at: { gte: since } },
     orderBy: { at: 'desc' }, select: { at: true },
   });
   const hit = await prisma.log.findFirst({
     where: {
-      objectType: 'AUTH', objectId: userId, at: { gte: lastReset?.at ?? since },
+      objectType: 'AUTH', objectId: userId,
       OR: [
-        { action: AUTH_LOGIN, detail: { startsWith: `Signed in from ${prefix}` } },
-        { action: 'AUTH.PASSWORD_RESET', detail: { startsWith: `${RESET_DETAIL_PREFIX} from ${prefix}` } },
+        {
+          action: AUTH_LOGIN, detail: { startsWith: `Signed in from ${prefix}` },
+          at: { gte: lastChange ? new Date(lastChange.at.getTime() + KNOWN_AFTER_CHANGE_MS) : since },
+        },
+        { action: 'AUTH.PASSWORD_RESET', at: { gte: lastChange?.at ?? since }, detail: { startsWith: `${RESET_DETAIL_PREFIX} from ${prefix}` } },
+        { action: 'AUTH.PASSWORD_CHANGE', at: { gte: lastChange?.at ?? since }, detail: { startsWith: `${CHANGE_DETAIL_PREFIX} from ${prefix}` } },
       ],
     },
     select: { id: true },
@@ -76,14 +81,14 @@ async function wrongPasswords24h(userId: string): Promise<number> {
 }
 
 /** null = let the attempt through to the password check. `userId` null = the
-    email is not registered: only the in-memory tier applies, with the same
-    numbers and the same answer, so the limit does not reveal which emails
-    have an account. */
+    email is not registered: only the in-memory tier applies (in a shared
+    bucket, see loginGhostKey), with the same numbers and the same answer, so
+    the limit does not show which emails have an account. */
 async function accountThrottle(email: string, userId: string | null, ip: string): Promise<AccountThrottle | null> {
   // No mail key = no password reset = no way out of a hold. Stay off.
   if (!emailEnabled()) return null;
   // Recorded BEFORE any await, so parallel requests cannot all slip under it.
-  const burst = hitRateLimit(loginAccountKey(email), LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS) > 0;
+  const burst = hitRateLimit(userId ? loginAccountKey(userId) : loginGhostKey(email), LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS) > 0;
   if (!userId) return burst ? 'burst' : null;
   try {
     const tier: AccountThrottle | null = burst ? 'burst' : (await wrongPasswords24h(userId)) >= LOGIN_ACCT_DAY_MAX ? 'daily' : null;
@@ -117,10 +122,12 @@ function noteFailedLogin() {
 
 // One log row per held account per hour, however long the guessing runs —
 // refused attempts are otherwise written nowhere, so a flood cannot grow the
-// log table. The ops chat gets the first THROTTLE_ALERTS_PER_HOUR accounts in
-// full and then one digest line.
+// log table. The ops chat gets the first THROTTLE_ALERTS_PER_HOUR client
+// accounts in full, then one digest line on the very next one. An ADMIN
+// account is always reported: filling the budget with decoy accounts must not
+// hide guessing on the account that matters most.
 const throttleNotedAt = new Map<string, number>();
-const throttledAccounts = new BurstMeter(THROTTLE_ALERTS_PER_HOUR + 1, HOUR_MS);
+const throttledAccounts = new BurstMeter(1, HOUR_MS);
 
 function noteThrottled(user: { id: string; name: string; role: string }, ip: string, ua: string, tier: AccountThrottle) {
   const now = Date.now();
@@ -130,7 +137,7 @@ function noteThrottled(user: { id: string; name: string; role: string }, ip: str
   }
   throttleNotedAt.set(user.id, now);
   void audit(AUTH_LOGIN_THROTTLED, null, user.id, throttledDetail({ ip, tier, ua }));
-  if (hitRateLimit('login:acct-alerts', THROTTLE_ALERTS_PER_HOUR, HOUR_MS) === 0) {
+  if (isAdminRole(user.role as UserRole) || hitRateLimit('login:acct-alerts', THROTTLE_ALERTS_PER_HOUR, HOUR_MS) === 0) {
     void sendAdminTelegram(adminLoginThrottleAlert({
       userId: user.id, name: user.name, role: user.role, ip, why: throttleWhy(tier), adminUrl: AUTH_LOG_URL(),
     })).catch(() => {});

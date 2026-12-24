@@ -701,18 +701,21 @@ export async function runSweep(): Promise<SweepResult> {
     // ── 6. Remove accounts whose email was never confirmed ─────────────────
     //   Such an account cannot open the portal, order or pay; it only fills
     //   the Clients list (probe of 2026-12-13 left 19 of them). Left alone:
-    //     • anything an admin touched — blocked, risk-flagged, noted, given a
-    //       tier, discount or grace override (a purge must not undo a block:
-    //       the same email could then simply register again);
-    //     • an account with a verification code still valid — its owner is in
-    //       the middle of confirming;
+    //     • anything an admin touched — blocked, risk-flagged, given a tier,
+    //       discount or grace override, edited (any CLIENT log row written by
+    //       somebody else) or noted. A purge must not undo a block: the same
+    //       email could then simply register again;
+    //     • an account whose owner is doing something right now — a valid
+    //       verification code or reset link, or a sign-in / reset request in
+    //       the last 24 hours;
     //     • an account with a linked Telegram chat.
-    //   The filter is repeated inside the DELETE, so an account that confirms
-    //   its email or gains a row between the read and the delete is left
-    //   alone — and the RESTRICT foreign keys on orders, payments, invoices
-    //   and the ledger would refuse the delete anyway. The account's AUTH log
-    //   rows stay (actor set NULL); one CLIENT.DELETE row per account is
-    //   written in the same transaction as its delete.
+    //   The column filter is repeated inside the DELETE and the log / note
+    //   checks inside its transaction, so an account that confirms its email
+    //   or gains a row between the read and the delete is left alone — and
+    //   the RESTRICT foreign keys on orders, payments, invoices and the ledger
+    //   would refuse the delete anyway. The account's AUTH log rows stay
+    //   (actor set NULL); one CLIENT.DELETE row per account is written in the
+    //   same transaction as its delete.
     await guard('6 purge unverified accounts', null, async () => {
       const stale = {
         role: 'CLIENT' as const, emailVerifiedAt: null, balance: 0,
@@ -720,23 +723,45 @@ export async function runSweep(): Promise<SweepResult> {
         tier: 'STANDARD' as const, clientDiscountPct: null, graceHoursOverride: null, telegramChatId: null,
         createdAt: { lt: new Date(now - UNVERIFIED_ACCOUNT_TTL_DAYS * 86_400_000) },
         emailVerificationTokens: { none: { expiresAt: { gt: new Date(now) } } },
+        passwordResetTokens: { none: { usedAt: null, expiresAt: { gt: new Date(now) } } },
         orders: { none: {} }, payments: { none: {} }, invoices: { none: {} }, balanceLedger: { none: {} },
         tickets: { none: {} }, ticketReplies: { none: {} }, proxyWhitelistEntries: { none: {} },
       };
-      const rows = await prisma.user.findMany({
-        where: stale, select: { id: true, email: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: UNVERIFIED_PURGE_BATCH,
-      });
-      if (!rows.length) return;
-      // Admin notes ABOUT a client are keyed by a plain objectId, not a
-      // relation, so they are looked up apart.
-      const noted = new Set((await prisma.entityNote.findMany({
-        where: { objectType: 'CLIENT', objectId: { in: rows.map(r => r.id) } }, select: { objectId: true },
-      })).map(n => n.objectId));
+      // Ids of `ids` that an admin edited or noted, or whose owner was active
+      // in the last 24 h. These live in tables with a plain objectId (no
+      // relation), so they cannot be part of `stale`.
+      const dayAgo = new Date(now - 86_400_000);
+      const protectedAmong = async (db: Pick<typeof prisma, 'log' | 'entityNote'>, ids: string[]) => {
+        const [notes, logs] = await Promise.all([
+          db.entityNote.findMany({ where: { objectType: 'CLIENT', objectId: { in: ids } }, select: { objectId: true } }),
+          db.log.findMany({
+            where: {
+              objectId: { in: ids },
+              OR: [
+                { objectType: 'CLIENT', actorId: { not: null } },
+                { objectType: 'AUTH', action: { in: ['AUTH.LOGIN', 'AUTH.RESET_REQUEST'] }, at: { gte: dayAgo } },
+              ],
+            },
+            select: { objectId: true, actorId: true, objectType: true },
+          }),
+        ]);
+        const out = new Set(notes.map(n => n.objectId));
+        // A CLIENT row the client wrote about itself (profile, prefs) is not an admin change.
+        for (const l of logs) if (l.objectId && (l.objectType === 'AUTH' || l.actorId !== l.objectId)) out.add(l.objectId);
+        return out;
+      };
+      // Every candidate id first, the batch cut AFTER the protected ones are
+      // taken out — otherwise 50 noted accounts at the head of the list would
+      // fill every batch and stop the purge for good.
+      const all = await prisma.user.findMany({ where: stale, select: { id: true, email: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: 5_000 });
+      if (!all.length) return;
+      const keep = await protectedAmong(prisma, all.map(u => u.id));
+      const batch = all.filter(u => !keep.has(u.id)).slice(0, UNVERIFIED_PURGE_BATCH);
       // Row by row under its own guard: one refused delete must not stop the rest.
-      for (const u of rows) {
-        if (noted.has(u.id)) continue;
+      for (const u of batch) {
         await guard('6 purge unverified accounts', u.id, async () => {
           const done = await prisma.$transaction(async tx => {
+            if ((await protectedAmong(tx, [u.id])).size) return false;
             const res = await tx.user.deleteMany({ where: { ...stale, id: u.id } });
             if (!res.count) return false;
             await tx.log.create({

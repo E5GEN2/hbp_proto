@@ -10,6 +10,8 @@ import { prisma } from './prisma';
 import { mockPaymentsAllowed, enabledProviders } from './runtime-flags';
 import { npEnabled, npCreatePayment, npCoin, CRYPTO_MIN_USD, type NpDirectPayment } from './nowpayments';
 import { sendEmail, passwordChangedEmail } from './email';
+import { headers } from 'next/headers';
+import { changeDetail } from './abuse-guard';
 import { passwordPolicyError } from './password-policy';
 import { creditBalance, roundCents } from './balance';
 import { retryAutoRenewAfterTopUp } from './auto-renew';
@@ -102,6 +104,14 @@ export const saveProfileAction = guarded(async function saveProfileAction(input:
   return { ok: true };
 });
 
+// First x-forwarded-for hop, same contract as clientIp() in rate-limit.ts.
+async function requestIp(): Promise<string> {
+  try {
+    const h = await headers();
+    return h.get('x-forwarded-for')?.split(',')[0]?.trim() || h.get('x-real-ip')?.trim() || 'unknown';
+  } catch { return 'unknown'; }
+}
+
 export const changePasswordAction = guarded(async function changePasswordAction(currentPassword: string, newPassword: string) {
   const policyErr = passwordPolicyError(newPassword ?? '');
   if (policyErr) throw new Error(policyErr);
@@ -115,7 +125,9 @@ export const changePasswordAction = guarded(async function changePasswordAction(
   const passwordHash = await bcrypt.hash(newPassword, 10);
   await prisma.user.update({ where: { id: clientId }, data: { passwordHash } });
   await prisma.log.create({
-    data: { actorId: clientId, action: 'AUTH.PASSWORD_CHANGE', objectType: 'AUTH', objectId: clientId, detail: 'Client changed password' },
+    // The address is recorded: a password change revokes the addresses that
+    // signed in before it (auth.ts isKnownIp), and this one must stay known.
+    data: { actorId: clientId, action: 'AUTH.PASSWORD_CHANGE', objectType: 'AUTH', objectId: clientId, detail: changeDetail(await requestIp()) },
   });
   // Security notice — transactional (never pref-gated). The Settings page has
   // promised this alert since day one; until P1-4 it never existed. Best-effort:

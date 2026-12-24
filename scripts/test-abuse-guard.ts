@@ -2,7 +2,8 @@
 // runner in the repo). Run: pnpm exec tsx scripts/test-abuse-guard.ts
 import {
   BurstMeter, LOGIN_ACCT_DAY_MAX, LOGIN_ACCT_MAX, RESET_DETAIL_PREFIX, UNVERIFIED_ACCOUNT_TTL_DAYS,
-  isUndeliverableEmail, knownIpPrefix, loginAccountKey, loginIpKey, normalizeIp, purgeDetail, resetDetail,
+  CHANGE_DETAIL_PREFIX, GHOST_BUCKETS, changeDetail, isUndeliverableEmail, knownIpPrefix, loginAccountKey, loginGhostKey,
+  loginIpKey, normalizeIp, purgeDetail, resetDetail,
   throttleMessage, throttleWhy, throttledDetail,
 } from '../src/lib/abuse-guard';
 import { loginDetail, maskEmail } from '../src/lib/auth-audit';
@@ -29,7 +30,10 @@ for (const e of ['client@gmail.com', 'x@euploading.com', 'a@myexample.com', 'a@e
 eq('ipv4: whole address, closed with a space', knownIpPrefix('73.12.4.9'), '73.12.4.9 ');
 eq('ipv4: surrounding space trimmed', knownIpPrefix(' 73.12.4.9 '), '73.12.4.9 ');
 eq('ipv6: full form → /64', knownIpPrefix('2A01:cb00:1:2:aaaa:bbbb:cccc:dddd'), '2a01:cb00:1:2:');
-eq('ipv6: :: in the host half → exact address', knownIpPrefix('2a01:cb00:1:2::5'), '2a01:cb00:1:2::5 ');
+eq('ipv6: :: in the host half → still the /64', knownIpPrefix('2a01:cb00:1:2::5'), '2a01:cb00:1:2:');
+eq('ipv6: four groups then :: → the /64', knownIpPrefix('2a01:cb00:1:2::'), '2a01:cb00:1:2:');
+eq('ipv6: loopback → exact', knownIpPrefix('::1'), '::1 ');
+eq('ipv4-mapped ipv6 → the ipv4 address', knownIpPrefix('::ffff:73.12.4.9'), '73.12.4.9 ');
 eq('ipv6: :: in the prefix → exact address', knownIpPrefix('2a01::1:2:3:4:5'), '2a01::1:2:3:4:5 ');
 eq('unknown → null', knownIpPrefix('unknown'), null);
 eq('empty → null', knownIpPrefix(''), null);
@@ -59,19 +63,32 @@ eq('reset from an IPv4 address makes that address known', known('73.12.4.9', '73
 eq('…and not a longer one', known('73.12.4.9', '73.12.4.90'), false);
 eq('…and not a shorter one', known('73.12.4.90', '73.12.4.9'), false);
 eq('reset from a full IPv6 address makes its /64 known', known('2a01:cb00:1:2:aaaa:bbbb:cccc:dddd', '2a01:cb00:1:2:1:2:3:4'), true);
-eq('reset from a compressed IPv6 address makes that address known', known('2a01:cb00:1:2::5', '2a01:cb00:1:2::5'), true);
+eq('reset from a compressed IPv6 address makes its /64 known', known('2a01:cb00:1:2::5', '2a01:cb00:1:2::6'), true);
+eq('…and not the next /64', known('2a01:cb00:1:2::5', '2a01:cb00:1:20::5'), false);
+eq('a :: inside the prefix matches only the same address', [known('2a01:cb00::5', '2a01:cb00::5'), known('2a01:cb00::5', '2a01:cb00::6')], [true, false]);
+eq('change row with an address', changeDetail('73.12.4.9'), 'Client changed password from 73.12.4.9 · this address may sign in');
+eq('change row without an address keeps the old text', changeDetail('unknown'), CHANGE_DETAIL_PREFIX);
+eq('change row is found by the known-address pattern', changeDetail('73.12.4.9').startsWith(`${CHANGE_DETAIL_PREFIX} from ${knownIpPrefix('73.12.4.9')}`), true);
 eq('upper-case address from the edge still matches', known('2A01:CB00:1:2:AAAA:BBBB:CCCC:DDDD', '2a01:cb00:1:2:aaaa:bbbb:cccc:dddd'), true);
 eq('an unreadable address is never known', known('unknown', 'unknown'), false);
 eq('normalizeIp', normalizeIp('  2A01:CB00::1 '), '2a01:cb00::1');
 eq('normalizeIp: missing', normalizeIp(undefined), '');
+eq('normalizeIp: ipv4-mapped', normalizeIp('::FFFF:73.12.4.9'), '73.12.4.9');
 
 // ── bucket keys ───────────────────────────────────────────────────────────
 eq('ip key: IPv4 is the address', loginIpKey('73.12.4.9'), 'login:ip:73.12.4.9');
 eq('ip key: IPv6 hosts of one /64 share a bucket', loginIpKey('2a01:cb00:1:2:aaaa:bbbb:cccc:dddd'), loginIpKey('2A01:CB00:1:2:1:2:3:4'));
+eq('ip key: compressed hosts of one /64 share it too', [loginIpKey('2a01:cb00:1:2::1'), loginIpKey('2a01:cb00:1:2::ffff:2')], ['login:ip:2a01:cb00:1:2:', 'login:ip:2a01:cb00:1:2:']);
 eq('ip key: another /64 is another bucket', loginIpKey('2a01:cb00:1:3:aaaa:bbbb:cccc:dddd') === loginIpKey('2a01:cb00:1:2:1:2:3:4'), false);
 eq('ip key: unreadable address', loginIpKey(''), 'login:ip:unknown');
-eq('account key ignores case and space', loginAccountKey(' Client@Gmail.com '), 'login:acct:client@gmail.com');
-eq('account key is bounded', loginAccountKey('a'.repeat(5000) + '@x.io').length <= 265, true);
+eq('account key is the user id', loginAccountKey('USR-0042'), 'login:acct:USR-0042');
+eq('ghost key ignores case and space', loginGhostKey(' Nobody@Gmail.com '), loginGhostKey('nobody@gmail.com'));
+eq('ghost key never collides with an account key', loginGhostKey('USR-0042').startsWith('login:ghost:'), true);
+{
+  const keys = new Set(Array.from({ length: 50_000 }, (_, i) => loginGhostKey(`${'x'.repeat(i % 200)}${i}@flood.io`)));
+  eq('50,000 different emails use a bounded set of keys', keys.size <= GHOST_BUCKETS, true);
+  eq('…spread over most of it', keys.size > GHOST_BUCKETS * 0.9, true);
+}
 
 // ── throttle texts ────────────────────────────────────────────────────────
 eq('burst reason', throttleWhy('burst'), `More than ${LOGIN_ACCT_MAX} attempts in 15 minutes`);
@@ -79,6 +96,7 @@ eq('daily reason', throttleWhy('daily'), `${LOGIN_ACCT_DAY_MAX} wrong passwords 
 eq('log row', throttledDetail({ ip: '1.2.3.4', tier: 'burst', ua: 'curl/7.88.1' }),
   'Sign-in refused from 1.2.3.4 · more than 10 attempts in 15 minutes · new addresses are held, known ones still sign in · curl/7.88.1');
 eq('burst hold: wait or reset', throttleMessage('burst').includes('Wait 15 minutes, or reset your password'), true);
+eq('both holds say where the reset must be finished', [throttleMessage('burst'), throttleMessage('daily')].every(m => m.includes('same device and network')), true);
 eq('daily hold: no promise that waiting 15 minutes helps', throttleMessage('daily').includes('15 minutes'), false);
 eq('daily hold: the way out is the reset', throttleMessage('daily').includes('Reset your password'), true);
 

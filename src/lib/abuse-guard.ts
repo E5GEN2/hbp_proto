@@ -45,18 +45,31 @@ export const KNOWN_IP_MS = 90 * 86_400_000;
 
 export const AUTH_LOGIN_THROTTLED = 'AUTH.LOGIN_THROTTLED';
 export const RESET_DETAIL_PREFIX = 'Password reset via email link';
+export const CHANGE_DETAIL_PREFIX = 'Client changed password';
+// A sign-in that checked the OLD password can write its log row a moment
+// after the reset row (bcrypt takes ~100 ms). Sign-in rows vouch for an
+// address only when they are this much newer than the password.
+export const KNOWN_AFTER_CHANGE_MS = 10_000;
 
 /** Trimmed and lower-cased, so the text written to a log row and the text
-    searched for later are the same whatever case the edge sends. */
+    searched for later are the same whatever case the edge sends. An
+    IPv4-mapped IPv6 address is reduced to its IPv4 form. */
 export function normalizeIp(ip: string | null | undefined): string {
-  return (ip ?? '').trim().toLowerCase();
+  return (ip ?? '').trim().toLowerCase().replace(/^::ffff:(?=\d{1,3}(\.\d{1,3}){3}$)/, '');
 }
 
-/** AUTH.PASSWORD_RESET row. The address is followed by ' ·' so the pattern
-    from knownIpPrefix (an IPv4 address closed with a space) matches it. */
+const VOUCH = ' · this address may sign in';
+
+/** AUTH.PASSWORD_RESET / AUTH.PASSWORD_CHANGE rows. The address is followed
+    by ' ·' so the pattern from knownIpPrefix (an IPv4 address closed with a
+    space) matches it. */
 export function resetDetail(ip: string): string {
   const v = normalizeIp(ip);
-  return knownIpPrefix(v) ? `${RESET_DETAIL_PREFIX} from ${v} · this address may sign in` : RESET_DETAIL_PREFIX;
+  return knownIpPrefix(v) ? `${RESET_DETAIL_PREFIX} from ${v}${VOUCH}` : RESET_DETAIL_PREFIX;
+}
+export function changeDetail(ip: string): string {
+  const v = normalizeIp(ip);
+  return knownIpPrefix(v) ? `${CHANGE_DETAIL_PREFIX} from ${v}${VOUCH}` : CHANGE_DETAIL_PREFIX;
 }
 
 /** Bucket key of the per-IP sign-in limiter. Uses the same unit as the
@@ -67,30 +80,42 @@ export function loginIpKey(ip: string): string {
   return `login:ip:${(knownIpPrefix(v) ?? v).trim() || 'unknown'}`;
 }
 
-/** Bucket key of the per-account burst tier. Keyed on the address typed, not
-    on the user row, so a registered and an unregistered email are refused
-    alike after the same number of attempts. */
-export function loginAccountKey(email: string): string {
-  return `login:acct:${email.trim().toLowerCase().slice(0, 254)}`;
+/** Bucket key of the per-account burst tier, for a registered account. */
+export function loginAccountKey(userId: string): string {
+  return `login:acct:${userId}`;
+}
+
+/** The same tier for an email with NO account: the answer must not show
+    which emails are registered, so those attempts are counted too — but in a
+    fixed set of GHOST_BUCKETS, because the email is attacker-chosen text and
+    one key per typed email would let a flood grow the map without bound.
+    Unrelated unregistered emails may share a bucket; they are refused either
+    way, only the wording differs. */
+export const GHOST_BUCKETS = 4096;
+export function loginGhostKey(email: string): string {
+  const v = email.trim().toLowerCase();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < v.length; i++) { h ^= v.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return `login:ghost:${(h >>> 0) % GHOST_BUCKETS}`;
 }
 
 /**
  * The text an address must start with to count as the same network, or null
  * when the address is missing or not a plain IP (it then matches nothing).
  *   IPv4 — the whole address, closed with a space so 1.2.3.4 ≠ 1.2.3.40.
- *   IPv6 — the /64: privacy extensions change the host half daily, and a
- *          whole home or phone sits in one /64.
+ *   IPv6 — the /64 (its first four groups): privacy extensions change the
+ *          host half daily, and a whole home or phone sits in one /64.
  * Only [0-9a-f:.] passes, so the result is safe inside a LIKE pattern.
  */
 export function knownIpPrefix(ip: string): string | null {
   const v = normalizeIp(ip);
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return `${v} `;
   if (!/^[0-9a-f:]+$/.test(v) || !v.includes(':')) return null;
-  const groups = v.split(':');
-  const head = groups.slice(0, 4);
-  // A '::' inside the first four groups hides how long the prefix is — fall
-  // back to the exact address.
-  if (groups.length !== 8 || head.some(g => g === '')) return `${v} `;
+  const head = v.split(':').slice(0, 4);
+  // The first four groups are written out ('2a01:cb00:1:2::5' included): that
+  // is the /64. A '::' INSIDE them hides how long the prefix is, and the text
+  // cannot be matched as a prefix — fall back to the exact address.
+  if (head.length < 4 || head.some(g => g === '')) return `${v} `;
   return `${head.join(':')}:`;
 }
 
@@ -98,8 +123,8 @@ export type AccountThrottle = 'burst' | 'daily';
 
 export function throttleMessage(tier: AccountThrottle): string {
   return tier === 'burst'
-    ? 'Too many sign-in attempts on this account. Wait 15 minutes, or reset your password to sign in now.'
-    : 'Too many wrong passwords on this account today. Reset your password to sign in.';
+    ? 'Too many sign-in attempts on this account. Wait 15 minutes, or reset your password and sign in on the same device and network.'
+    : 'Too many wrong passwords on this account today. Reset your password, then sign in on the same device and network.';
 }
 
 export function throttleWhy(tier: AccountThrottle): string {

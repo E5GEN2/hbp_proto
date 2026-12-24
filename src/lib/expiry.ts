@@ -20,7 +20,7 @@ export type ExpiryInfo = {
   past: boolean;
   /** '', 'warning' (≤ 5 days) or 'danger' (≤ 2 days, or past). */
   tone: '' | 'warning' | 'danger';
-  /** "5d left"; in the last day whole hours, rounded down: "7h left", "<1h left"; past: "Expired 3h ago", "Expired 2d ago". */
+  /** Whole units, rounded down: "5d left", "1d 6h left", "7h left", "<1h left"; past: "Expired 3h ago", "Expired 2d ago". */
   label: string;
 };
 
@@ -34,9 +34,10 @@ export function expiryInfo(expiresAt: Date | number | null | undefined, now: num
     return { msLeft, daysLeft: Math.ceil(msLeft / DAY_MS) || 0, expiringSoon: false, past: true, tone: 'danger', label };
   }
   const daysLeft = Math.ceil(msLeft / DAY_MS);
-  // In the last day a day count would read "1d left" for 20 minutes and for
-  // 23 hours alike; hours say when to act.
-  const label = msLeft < HOUR_MS ? '<1h left' : msLeft < DAY_MS ? `${Math.floor(msLeft / HOUR_MS)}h left` : `${daysLeft}d left`;
+  // Never overstated: whole units rounded DOWN ("47 h" must not read "2d left"),
+  // with the hours kept while under two days.
+  const d = Math.floor(msLeft / DAY_MS), h = Math.floor((msLeft % DAY_MS) / HOUR_MS);
+  const label = msLeft < HOUR_MS ? '<1h left' : d === 0 ? `${h}h left` : d === 1 && h > 0 ? `1d ${h}h left` : `${d}d left`;
   return {
     msLeft, daysLeft, past: false,
     expiringSoon: msLeft <= EXPIRING_WINDOW_MS,
@@ -45,23 +46,32 @@ export function expiryInfo(expiresAt: Date | number | null | undefined, now: num
   };
 }
 
-/** The Expiring tab, the chip, the dashboard KPI and list, and the Renew
-    button share this: an ACTIVE order with at most 7 days left — or already
-    past its end date. An order stays ACTIVE past its end only inside the
-    auto-renew grace window (the charge failed, the proxies still work); that
-    is the most urgent case, and the server accepts a renewal for it, so it
-    must be flagged and renewable, not dropped as "not expiring". */
+/** The set behind the Expiring tab, the chip, and the dashboard KPI and list:
+    an ACTIVE order with at most 7 days left — or already past its end date.
+    An order is ACTIVE past its end in three cases: its auto-renew charge
+    failed and it runs in the grace window; a crypto renewal payment is being
+    confirmed; or the sweep (every 5 minutes) has not processed it yet. All
+    three belong in front of the client, so the set keeps them. */
 export function needsRenewal(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
   if (status !== 'ACTIVE') return false;
   const x = expiryInfo(expiresAt, now);
   return !!x && (x.expiringSoon || x.past);
 }
 
+/** The manual Renew button: ACTIVE, not ended yet, at most 7 days left (the
+    same window on the list and on the order page). NOT offered past the end
+    date: there the auto-renew retry (sweep, and at once after a deposit) is
+    the renewal path, and a manual renewal next to it can charge a second
+    term. Offering it needs the checkout to detect "already renewed" first. */
+export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
+  return status === 'ACTIVE' && !!expiryInfo(expiresAt, now)?.expiringSoon;
+}
+
 /** Day label for an order card. An ACTIVE order past its end date is not
-    "expired" (its proxies work): it reads "Renewal overdue". */
+    "expired" (its proxies work): it reads "Due 5h ago". */
 export function expiryLabel(status: string, x: ExpiryInfo | null): string {
   if (!x) return '';
-  return status === 'ACTIVE' && x.past ? 'Renewal overdue' : x.label;
+  return status === 'ACTIVE' && x.past ? x.label.replace(/^Expired/, 'Due') : x.label;
 }
 
 // ── Dashboard "Recent activity" facts (audit CLI-02) ───────────────────────

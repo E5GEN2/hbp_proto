@@ -8,7 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { fmtAdminStamp } from '@/lib/date';
 import { money } from '@/lib/money';
 import * as CA from '@/lib/ui-actions/client-actions';
-import { expiryInfo, expiryLabel, needsRenewal } from '@/lib/expiry';
+import { canRenewNow, expiryInfo, expiryLabel, needsRenewal } from '@/lib/expiry';
 
 export type OrderRow = {
   id: string;
@@ -255,7 +255,7 @@ function OrderCard({
     ) : null;
 
   let actions: ReactNode;
-  const expiringActive = expiringSoon;
+  const expiringActive = canRenewNow(o.status, o.expiresAt, now);
   if (o.status === 'EXPIRED' && o.pastGrace) {
     // Grace window is over — its proxies were released, so a contiguous renewal
     // is no longer possible. "Buy again" opens a fresh checkout of the same
@@ -315,7 +315,7 @@ function OrderCard({
           <span className="order-card-id">{o.id}</span>
           <div className="order-card-chips">
             {expiringSoon ? (
-              <span className={`chip ${b.tone || 'warning'}`}>{x?.past ? 'Overdue' : 'Expiring'}</span>
+              <span className={`chip ${b.tone || 'warning'}`}>{x?.past ? 'Past due' : 'Expiring'}</span>
             ) : (
               <span className={`chip ${statusLower}`}>{cap(statusLower)}</span>
             )}

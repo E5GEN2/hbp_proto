@@ -1,5 +1,5 @@
 // Client-portal expiry rule (audit CLI-03) and dashboard feed facts (CLI-02).
-import { expiryInfo, needsRenewal, expiryLabel, orderPaidAt, refundDetail, DAY_MS } from '../src/lib/expiry';
+import { expiryInfo, needsRenewal, canRenewNow, expiryLabel, orderPaidAt, refundDetail, DAY_MS } from '../src/lib/expiry';
 
 let pass = 0, fail = 0;
 function eq(label: string, got: unknown, want: unknown) {
@@ -22,13 +22,16 @@ eq('3 hours left', pick(3 * H), [1, true, 'danger', '3h left']);
 eq('11 hours left', pick(11 * H), [1, true, 'danger', '11h left']);
 eq('23h 59m left', pick(24 * H - 60_000), [1, true, 'danger', '23h left']);
 eq('exactly 1 day', pick(DAY_MS), [1, true, 'danger', '1d left']);
-eq('1 day + 1 minute', pick(DAY_MS + 60_000), [2, true, 'danger', '2d left']);
-eq('2.5 days', pick(2.5 * DAY_MS), [3, true, 'warning', '3d left']);
+eq('1 day + 1 minute: not overstated', pick(DAY_MS + 60_000), [2, true, 'danger', '1d left']);
+eq('1 day 6 hours', pick(30 * H), [2, true, 'danger', '1d 6h left']);
+eq('47 hours', pick(47 * H), [2, true, 'danger', '1d 23h left']);
+eq('exactly 2 days', pick(2 * DAY_MS), [2, true, 'danger', '2d left']);
+eq('2.5 days', pick(2.5 * DAY_MS), [3, true, 'warning', '2d left']);
 eq('5 days', pick(5 * DAY_MS), [5, true, 'warning', '5d left']);
-eq('5 days + 1 h', pick(5 * DAY_MS + H), [6, true, '', '6d left']);
+eq('5 days + 1 h', pick(5 * DAY_MS + H), [6, true, '', '5d left']);
 // The other edge: 7.0–7.5 days used to round to 7 → chip "Expiring" + Renew outside the tab.
 eq('exactly 7 days: inside the window', pick(7 * DAY_MS), [7, true, '', '7d left']);
-eq('7 days + 1 minute: outside', pick(7 * DAY_MS + 60_000), [8, false, '', '8d left']);
+eq('7 days + 1 minute: outside', pick(7 * DAY_MS + 60_000), [8, false, '', '7d left']);
 eq('7.4 days: outside', pick(7.4 * DAY_MS)[1], false);
 eq('30 days', pick(30 * DAY_MS), [30, false, '', '30d left']);
 
@@ -40,19 +43,26 @@ eq('1 day ago', at(-DAY_MS).label, 'Expired 1d ago');
 eq('2.9 days ago', at(-2.9 * DAY_MS).label, 'Expired 2d ago');
 eq('past is always danger and never expiring', [at(-3 * DAY_MS).tone, at(-3 * DAY_MS).expiringSoon], ['danger', false]);
 eq('past daysLeft is not positive', at(-3 * DAY_MS).daysLeft <= 0, true);
+eq('just past: daysLeft is plain zero, not -0', Object.is(at(-H).daysLeft, 0), true);
 
 // One rule for tab, chip, KPI and button.
 eq('ACTIVE, 3 h left', needsRenewal('ACTIVE', NOW + 3 * H, NOW), true);
 eq('ACTIVE, exactly 7 days', needsRenewal('ACTIVE', NOW + 7 * DAY_MS, NOW), true);
 eq('ACTIVE, 8 days left', needsRenewal('ACTIVE', NOW + 8 * DAY_MS, NOW), false);
-eq('ACTIVE, past the end (auto-renew grace): flagged and renewable', needsRenewal('ACTIVE', NOW - H, NOW), true);
+eq('ACTIVE, past the end: in the set', needsRenewal('ACTIVE', NOW - H, NOW), true);
+eq('ACTIVE, past the end: no manual Renew button', canRenewNow('ACTIVE', NOW - H, NOW), false);
+eq('ACTIVE, 20 min left: Renew button', canRenewNow('ACTIVE', NOW + 20 * 60_000, NOW), true);
+eq('ACTIVE, exactly 7 days: Renew button', canRenewNow('ACTIVE', NOW + 7 * DAY_MS, NOW), true);
+eq('ACTIVE, 7 days + 1 min: no Renew button', canRenewNow('ACTIVE', NOW + 7 * DAY_MS + 60_000, NOW), false);
+eq('EXPIRED: this rule does not apply', canRenewNow('EXPIRED', NOW + H, NOW), false);
 eq('ACTIVE, 2 days past the end', needsRenewal('ACTIVE', NOW - 2 * DAY_MS, NOW), true);
 eq('ACTIVE, no end date', needsRenewal('ACTIVE', null, NOW), false);
 for (const st of ['NEW', 'PROVISIONING', 'SUSPENDED', 'EXPIRED', 'CANCELLED']) {
   eq(`${st} with 3 h left is not in the set`, needsRenewal(st, NOW + 3 * H, NOW), false);
   eq(`${st} past the end is not in the set`, needsRenewal(st, NOW - H, NOW), false);
 }
-eq('label: ACTIVE past the end is overdue, not expired', expiryLabel('ACTIVE', at(-5 * H)), 'Renewal overdue');
+eq('label: ACTIVE past the end is due, not expired', expiryLabel('ACTIVE', at(-5 * H)), 'Due 5h ago');
+eq('label: ACTIVE just past the end', expiryLabel('ACTIVE', at(-60_000)), 'Due <1h ago');
 eq('label: EXPIRED past the end', expiryLabel('EXPIRED', at(-5 * H)), 'Expired 5h ago');
 eq('label: ACTIVE with time left', expiryLabel('ACTIVE', at(3 * H)), '3h left');
 eq('label: no end date', expiryLabel('ACTIVE', null), '');
@@ -64,7 +74,6 @@ eq('several payments (renewals): the first confirmation', orderPaidAt(placed, [{
 eq('no confirmed payment (comp order): placement time', orderPaidAt(placed, []).getTime(), placed.getTime());
 eq('unconfirmed only: placement time', orderPaidAt(placed, [{ confirmedAt: null }]).getTime(), placed.getTime());
 eq('refund names no destination', refundDetail('$60.00'), '$60.00 refunded.');
-eq('refund line never says balance', /balance|returned to/i.test(refundDetail('$60.00')), false);
 
 console.log(`expiry + feed facts: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

@@ -9,7 +9,7 @@ import { ClientOrderDetailActions } from '@/components/client/OrderDetailActions
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
 import { canRenewNow, expiryInfo, needsRenewal, renewalChip } from '@/lib/expiry';
-import { paymentConfirming } from '@/lib/renewal-charge';
+import { payHold } from '@/lib/renewal-charge';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
 
@@ -33,10 +33,12 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   const nowMs = Date.now();
   // Money on its way or under verification: the server refuses a renewal, so
   // no Renew button, and the order reads "Confirming" rather than "Past due".
-  const confirming = paymentConfirming(order.payments);
-  const expiringActive = canRenewNow(order.status, order.expiresAt, nowMs, confirming);
+  const hold = payHold(order.payments);
+  // …and the plan may no longer allow renewals: the server refuses both.
+  const renewBlocked = hold !== '' || !order.plan.renewalAllowed;
+  const expiringActive = canRenewNow(order.status, order.expiresAt, nowMs, renewBlocked);
   // Same chip as the Orders list (one rule, lib/expiry.ts).
-  const dueChip = needsRenewal(order.status, order.expiresAt, nowMs) ? renewalChip(expiryInfo(order.expiresAt, nowMs), confirming) : null;
+  const dueChip = needsRenewal(order.status, order.expiresAt, nowMs) ? renewalChip(expiryInfo(order.expiresAt, nowMs), hold) : null;
   // Renewal closed (past grace AND proxies released) → the action header offers
   // "Buy again" (fresh checkout of the same terms, no renewOf) instead of
   // "Renew". renewalClosed = clock + live-assignment count; order.assignments is
@@ -120,6 +122,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
                 paymentStatus={order.paymentStatus}
                 autoRenew={order.autoRenew}
                 expiringActive={expiringActive}
+                renewBlocked={renewBlocked}
                 expiresAtMs={order.expiresAt ? order.expiresAt.getTime() : null}
                 pastGrace={pastGrace}
                 buyAgainHref={buyAgainHref}

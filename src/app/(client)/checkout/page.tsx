@@ -491,7 +491,7 @@ export default async function CheckoutPage(
               <h2 style={{ marginTop: 0, color: 'var(--text)' }}>This order has changed</h2>
               <p style={{ color: 'var(--muted)' }}>
                 Order {renewalOrder.id} {renewalOrder.expiresAt ? <>now ends on <strong>{fmtDate(renewalOrder.expiresAt)}</strong></> : 'no longer has the end date this page was opened for'}.
-                {' '}It may already have been renewed — for example by auto-renew after a top-up. Nothing was charged here.
+                {' '}It has already been renewed or changed — by a payment you made earlier, or by auto-renew after a top-up. No new payment was started on this page.
               </p>
               <div style={{ display: 'flex', gap: 8 }}>
                 <Link href={`/orders/${renewalOrder.id}`} className="btn primary">View order</Link>

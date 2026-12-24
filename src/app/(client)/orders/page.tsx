@@ -6,7 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { ClientTopbar } from '@/components/client/Topbar';
 import { OrdersList, type OrderRow } from '@/components/client/OrdersList';
 import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
-import { IN_FLIGHT_INCLUDE, paymentConfirming } from '@/lib/renewal-charge';
+import { IN_FLIGHT_INCLUDE, payHold } from '@/lib/renewal-charge';
 
 export default async function ClientOrdersPage(props: { searchParams: Promise<{ tab?: string }> }) {
   const searchParams = await props.searchParams;
@@ -47,7 +47,8 @@ export default async function ClientOrdersPage(props: { searchParams: Promise<{ 
     // Renewal closed (past grace AND proxies released) → the card shows "Buy
     // again" instead of "Renew" (the server enforces the same predicate).
     pastGrace: renewalClosed(o.expiresAt, o.assignments.length, graceClient, tierGrace, nowMs),
-    paymentConfirming: paymentConfirming(o.payments),
+    payHold: payHold(o.payments),
+    renewalAllowed: o.plan.renewalAllowed,
   }));
 
   return (

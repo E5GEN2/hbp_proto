@@ -11,8 +11,8 @@ import { fullySoldOutDurations } from '@/lib/plan-availability';
 import { purchaseUnitPrice } from '@/lib/renewal';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
-import { IN_FLIGHT_INCLUDE, paymentConfirming } from '@/lib/renewal-charge';
-import { expiryInfo, expiryLabel, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
+import { IN_FLIGHT_INCLUDE, payHold } from '@/lib/renewal-charge';
+import { expiryInfo, expiryLabel, expiryTone, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 
 const PAID = ['PAID', 'CONFIRMED', 'FREE'];
@@ -176,12 +176,13 @@ export default async function ClientDashboard() {
                       <div className="empty" style={{ padding: '32px 20px' }}><div className="empty-desc">No orders expiring in the next 7 days.</div></div>
                     ) : expiringSoon.map(o => {
                       const x = expiryInfo(o.expiresAt, nowMs);
-                      const tone = x?.tone || 'success';
+                      const hold = payHold(o.payments);
+                      const tone = expiryTone(x, hold) || 'success';
                       return (
                         <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
                           <span className={`widget-dot ${tone}`} />
                           <span className="widget-label">{planDisplayName(o.plan.durationDays)} · {o.region}</span>
-                          <span className="widget-meta">{expiryLabel(o.status, x, paymentConfirming(o.payments))}</span>
+                          <span className="widget-meta">{expiryLabel(o.status, x, hold)}</span>
                         </Link>
                       );
                     })}

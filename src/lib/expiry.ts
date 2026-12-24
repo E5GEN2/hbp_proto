@@ -58,28 +58,42 @@ export function needsRenewal(status: string, expiresAt: Date | number | null | u
   return !!x && (x.expiringSoon || x.past);
 }
 
+/** A payment that stops a renewal of the order (lib/renewal-charge.ts payHold):
+    'confirming' — money is on its way or under verification;
+    'underpaid'  — a transfer arrived but for less than the charge: it will not
+                   confirm by itself, the client has to complete it in Billing. */
+export type PayHold = '' | 'confirming' | 'underpaid';
+
 /** The manual Renew button: an ACTIVE order with at most 7 days left or
-    already past its end date (the same reach as the set above) — unless a
-    payment for it is being confirmed or verified (`paymentConfirming`): the
-    server refuses a renewal then, and a second payment would be a second
-    charge. Past the end date the button is safe only because every renewal
-    request carries the end date the client saw (renewalStale below). */
-export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, paymentConfirming = false): boolean {
-  return !paymentConfirming && needsRenewal(status, expiresAt, now);
+    already past its end date (the same reach as the set above) — unless the
+    server would refuse the renewal anyway (`blocked`: a payment hold, or the
+    plan no longer allows renewals). Past the end date the button is safe only
+    because every renewal request carries the end date the client saw
+    (renewalStale below). */
+export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, blocked = false): boolean {
+  return !blocked && needsRenewal(status, expiresAt, now);
 }
 
+const HOLD_LABEL = { confirming: 'Payment confirming', underpaid: 'Payment incomplete' } as const;
+
 /** Day label for an order card. An ACTIVE order past its end date is not
-    "expired" (its proxies work): "Due 5h ago", or "Payment confirming" while
-    its renewal payment is on the way. */
-export function expiryLabel(status: string, x: ExpiryInfo | null, paymentConfirming = false): string {
+    "expired" (its proxies work): "Due 5h ago", or the state of the payment
+    that is covering it. */
+export function expiryLabel(status: string, x: ExpiryInfo | null, hold: PayHold = ''): string {
   if (!x) return '';
-  if (status === 'ACTIVE' && x.past) return paymentConfirming ? 'Payment confirming' : x.label.replace(/^Expired/, 'Due');
+  if (status === 'ACTIVE' && x.past) return hold ? HOLD_LABEL[hold] : x.label.replace(/^Expired/, 'Due');
   return x.label;
 }
 
+/** Colour of that label and of the dashboard dot: a payment on its way is not an alarm. */
+export function expiryTone(x: ExpiryInfo | null, hold: PayHold = ''): ExpiryInfo['tone'] {
+  if (!x) return '';
+  return x.past && hold ? 'warning' : x.tone;
+}
+
 /** Chip for an order in the renewal set. */
-export function renewalChip(x: ExpiryInfo | null, paymentConfirming = false): { text: string; tone: string } {
-  if (x?.past) return paymentConfirming ? { text: 'Confirming', tone: 'warning' } : { text: 'Past due', tone: 'danger' };
+export function renewalChip(x: ExpiryInfo | null, hold: PayHold = ''): { text: string; tone: string } {
+  if (x?.past) return hold === 'confirming' ? { text: 'Confirming', tone: 'warning' } : hold === 'underpaid' ? { text: 'Underpaid', tone: 'warning' } : { text: 'Past due', tone: 'danger' };
   return { text: 'Expiring', tone: x?.tone || 'warning' };
 }
 
@@ -103,7 +117,7 @@ export function parseExpectedExpiry(raw: string | undefined): number | undefined
 }
 
 export const RENEWAL_STALE_COPY = (orderId: string, endsAt: string | null) =>
-  `Order ${orderId} has changed since this page was opened${endsAt ? ` — it now ends on ${endsAt}` : ''}. It may already have been renewed. Nothing was charged.`;
+  `Order ${orderId} has changed since this page was opened${endsAt ? ` — it now ends on ${endsAt}` : ''}. It may already have been renewed. This request charged nothing.`;
 
 // ── Dashboard "Recent activity" facts (audit CLI-02) ───────────────────────
 

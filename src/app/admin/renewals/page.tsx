@@ -92,6 +92,7 @@ export default async function AdminRenewalsPage(props: { searchParams: Promise<R
     proxyId: o.assignments[0]?.proxyId ?? null,
     planName: o.plan?.name ?? '—',
     planDuration: o.plan?.durationDays ?? 30,
+    autoProvision: o.autoProvision !== false,
     qty: o.qty,
     expiresAt: o.expiresAt,
     lastReminderAt: o.lastReminderAt,

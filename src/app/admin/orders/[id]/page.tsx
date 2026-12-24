@@ -319,7 +319,7 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
   const assignBtn = (
     <OrderDetailActions key="assign" orderId={order.id} qtyNeeded={qtyNeeded} />
   );
-  const extendBtn = <ExtendButton key="ext" orderId={order.id} currentQty={order.qty} currentDuration={order.plan.durationDays} currentExpiry={order.expiresAt} />;
+  const extendBtn = <ExtendButton key="ext" orderId={order.id} currentQty={order.qty} currentDuration={order.plan.durationDays} currentExpiry={order.expiresAt} status={order.status} liveProxies={activeAssignments} autoProvision={order.autoProvision !== false} />;
   // pastDue steers a past-due order to End order now inside the Suspend dialog
   // (Suspend = live disputes only; a suspended order is sweep-blind).
   const suspendBtn = <SuspendButton key="susp" orderId={order.id} pastDue={endGate.ok} />;

@@ -10,7 +10,7 @@
 
 import { prisma } from './prisma';
 import { nextInvoiceId, nextOrderId, nextPaymentId, nextUserId, nextProxyIdBatch, nextAssignmentId } from './id';
-import { renewalBase, renewalPricing, consumeRenewalDiscountCycle, orderRenewalDiscountActive } from './renewal';
+import { renewalBase, extendedExpiry, healNotice, renewalPricing, consumeRenewalDiscountCycle, orderRenewalDiscountActive } from './renewal';
 import { fmtDate } from './date';
 import { money } from './money';
 import { sendTelegram, sendAdminTelegram, adminNewOrderAlert, flushTelegram, type TelegramOutbox } from './telegram';
@@ -768,7 +768,9 @@ export async function resumeOrder({ orderId, actor }: { orderId: string; actor: 
     if (ord.status !== 'SUSPENDED') throw new Error('Order is not suspended');
 
     // If proxies are still reserved and were paid, resume to ACTIVE; else PROVISIONING
-    const intact = ord.assignments.length >= ord.qty && (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'CONFIRMED');
+    // FREE (comp) counts as paid, as in every other gate: a comp order with all
+    // its proxies resumed to PROVISIONING, where nothing ever activates it.
+    const intact = ord.assignments.length >= ord.qty && ['PAID', 'CONFIRMED', 'FREE'].includes(ord.paymentStatus);
     const flip = await tx.order.updateMany({
       where: { id: orderId, status: 'SUSPENDED' },
       data: {
@@ -934,8 +936,8 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
 }
 
 export async function extendOrder({
-  orderId, actor, additionalDays, paymentMethod,
-}: { orderId: string; actor: Actor; additionalDays?: number; paymentMethod?: 'comp' | 'balance' | 'invoice' }) {
+  orderId, actor, additionalDays, paymentMethod, reason,
+}: { orderId: string; actor: Actor; additionalDays?: number; paymentMethod?: 'comp' | 'balance' | 'invoice'; reason?: string }) {
   return prisma.$transaction(async tx => {
     // Order row FIRST (the lock every renewal / assign / end path takes): the
     // snapshot below is then authoritative. Without it a concurrent "End order
@@ -965,6 +967,9 @@ export async function extendOrder({
     // caps only at > 0, so a tight cap here could break the default Extend
     // click on a long plan (review find).
     if (!Number.isInteger(days) || days < 1 || days > 36_500) throw new Error('Days must be an integer 1..36500');
+    // Optional free-text reason for the audit log (a free grant of paid time).
+    const why = (reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const whySuffix = why ? ` · reason: ${why}` : '';
 
     // An EXPIRED order has had its proxies auto-released to the pool — a bare
     // term shift would reactivate it with nothing assigned. Re-provision
@@ -973,6 +978,21 @@ export async function extendOrder({
     if (ord.status === 'EXPIRED') {
       const repro = await reprovisionRenewedOrder(tx, ord, actor.id, now);
       if (repro) {
+        // The granted period is the term (audit OPS-03): this branch gave the
+        // plan's full duration whatever the admin picked — 7 free days on an
+        // expired 30-day order became 30.
+        const customTerm = days !== ord.plan.durationDays;
+        if (customTerm && !repro.fullyAssigned) {
+          // The order would wait in PROVISIONING with the clock held, and the
+          // Assign that later activates it stamps the PLAN term — there is no
+          // place to keep a different period. Refuse rather than grant another
+          // term than the one chosen; the throw rolls the picks back.
+          throw new Error(ord.autoProvision
+            ? `Not enough free proxies to start a ${days}-day term now (${repro.assignedCount} of ${ord.qty} available). Free up proxies, or choose the plan term (${ord.plan.durationDays} days): the order then waits for proxies and its term starts when they are assigned.`
+            : `This order is fulfilled by hand, so its term starts when proxies are assigned and is the plan term. Choose ${ord.plan.durationDays} days.`);
+        }
+        const freshExpiry = repro.fullyAssigned ? extendedExpiry({ status: 'EXPIRED', expiresAt: ord.expiresAt, liveAssignments: 0 }, days, now) : null;
+        if (freshExpiry) repro.data.expiresAt = freshExpiry;
         await tx.order.update({ where: { id: orderId }, data: repro.data });
         await notify(tx, ord.clientId,
           repro.fullyAssigned
@@ -980,8 +1000,8 @@ export async function extendOrder({
             : `Order ${orderId} renewed — proxies are being provisioned`,
           'SUCCESS', `/orders/${orderId}`);
         await log(tx, actor.id, 'ORDER.EXTEND', 'ORDER', orderId,
-          `Extended after expiry · re-provisioned ${repro.assignedCount}/${ord.qty} · method=${paymentMethod ?? 'comp'}${repro.fullyAssigned ? '' : ' · PAID_NOT_PROVISIONED'}`);
-        return { ok: true, newExpiry: repro.fullyAssigned ? new Date(now.getTime() + ord.plan.durationDays * 86_400_000) : null };
+          `Extended after expiry · ${days} days · re-provisioned ${repro.assignedCount}/${ord.qty} · method=${paymentMethod ?? 'comp'}${repro.fullyAssigned ? '' : ord.autoProvision ? ' · PAID_NOT_PROVISIONED' : ' · waiting for manual assignment'}${whySuffix}`);
+        return { ok: true, newExpiry: freshExpiry };
       }
     }
 
@@ -990,8 +1010,9 @@ export async function extendOrder({
     // is a deliberate manual override (comp/grant), unlike the client paths.
     // renewalBase floors to `now` when the granted days would otherwise land
     // wholly in the past, so the grant can't evaporate on the next sweep.
-    const base = renewalBase(ord.expiresAt, days, now);
-    const newExpiry = new Date(base.getTime() + days * 86_400_000);
+    // Same helper as the dialog's preview (extendedExpiry → renewalBase): this
+    // point is reached only by an order that still holds proxies.
+    const newExpiry = extendedExpiry({ status: ord.status, expiresAt: ord.expiresAt, liveAssignments: 1 }, days, now);
 
     await tx.order.update({
       where: { id: orderId },
@@ -1008,7 +1029,7 @@ export async function extendOrder({
       `Order ${orderId} extended by ${days} days. New expiry: ${fmtDate(newExpiry)}`,
       'SUCCESS', `/orders/${orderId}`,
     );
-    await log(tx, actor.id, 'ORDER.EXTEND', 'ORDER', orderId, `Extended ${days} days · method=${paymentMethod ?? 'comp'}`);
+    await log(tx, actor.id, 'ORDER.EXTEND', 'ORDER', orderId, `Extended ${days} days · method=${paymentMethod ?? 'comp'}${whySuffix}`);
     return { ok: true, newExpiry };
   });
 }
@@ -1626,8 +1647,9 @@ export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; a
 }
 
 // FAULTY → healthy. If an order is still attached the proxy goes back to
-// serving it (ASSIGNED) and the replacement-pending exception clears;
-// otherwise it returns to the pool as AVAILABLE.
+// serving it (ASSIGNED) and the order's under-provision exception is
+// recounted (it clears only when every proxy serves again); otherwise the
+// proxy returns to the pool as AVAILABLE.
 export async function markProxyHealthy({ proxyId, actor }: { proxyId: string; actor: Actor }) {
   const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
   const result = await prisma.$transaction(async tx => {
@@ -1639,20 +1661,50 @@ export async function markProxyHealthy({ proxyId, actor }: { proxyId: string; ac
     if (proxy.status !== 'FAULTY') throw new Error(`Only FAULTY proxies can be marked healthy (this one is ${proxy.status})`);
 
     const active = proxy.assignments[0];
-    await tx.proxy.update({
-      where: { id: proxyId },
+    // Guarded write: the read above took no lock, so the proxy may have been
+    // released, replaced or healed by another admin since. Only a row that is
+    // still FAULTY is healed; the write also takes the proxy row lock.
+    const flipped = await tx.proxy.updateMany({
+      where: { id: proxyId, status: 'FAULTY' },
       data: { status: active ? 'ASSIGNED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
     });
-    if (active && active.order.exception === 'REPLACEMENT_PENDING') {
-      await tx.order.update({ where: { id: active.orderId }, data: { exception: null, excInfo: null } });
-      await notify(tx, active.order.clientId,
-        `Proxy ${proxyId} on order ${active.orderId} is healthy again — no replacement needed`,
-        'SUCCESS', `/orders/${active.orderId}`);
-      if (active.order.client.emailIncidents) {
-        emailOutbox.push({ to: active.order.client.email, ...incidentEmail(
-          `Proxy ${proxyId} is healthy again`,
-          [`Proxy <strong>${proxyId}</strong> on order <strong>${active.orderId}</strong> is healthy again — no replacement is needed.`],
-          `/orders/${active.orderId}`, 'View order') });
+    if (flipped.count === 0) throw new Error('This proxy just changed — reload to see its current state.');
+    let exc: string | null = null;
+    let excInfo: string | null = null;
+    let orderStatus = '';
+    if (active) {
+      // Proxy first, order second — the sequence this function always had and
+      // the one mark-faulty / release / replace / cancel use. The order lock
+      // makes the recount below serial: without it two heals on one order at
+      // the same moment each count the other proxy as still faulty (READ
+      // COMMITTED) and both write "1/2 — replacement pending" onto an order
+      // where everything serves again.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${active.orderId} FOR UPDATE`;
+      // The assignment read above may have been closed meanwhile (order ended
+      // or cancelled, proxy replaced): the proxy would be left ASSIGNED to an
+      // order it no longer serves. Roll back instead.
+      const still = await tx.assignment.count({ where: { id: active.id, releasedAt: null } });
+      if (still === 0) throw new Error('This proxy just changed — reload to see its current state.');
+      const fresh = await tx.order.findUnique({ where: { id: active.orderId }, select: { status: true, exception: true, excInfo: true } });
+      exc = fresh?.exception ?? null; excInfo = fresh?.excInfo ?? null; orderStatus = fresh?.status ?? '';
+    }
+    if (active) {
+      // Recount instead of clearing (audit OPS-02). The exception was set to
+      // null here whenever it was REPLACEMENT_PENDING: with a second faulty
+      // proxy on the order the chip and the Exceptions row vanished while one
+      // proxy was still down, a client's own replacement request was erased
+      // with "no replacement needed", and a PAID_NOT_PROVISIONED flag was
+      // never cleared. The reconciler counts serving proxies, keeps a client
+      // request, and handles both under-provision types.
+      const clientRequest = exc === 'REPLACEMENT_PENDING' && (excInfo ?? '').startsWith(CLIENT_REQUEST_PREFIX);
+      const st = await refreshProvisionException(tx, active.orderId);
+      const notice = st && healNotice({ proxyId, orderId: active.orderId, orderStatus, exception: exc, clientRequest, live: st.live, qty: st.qty });
+      if (notice) {
+        await notify(tx, active.order.clientId, notice.text, notice.level, `/orders/${active.orderId}`);
+        if (active.order.client.emailIncidents) {
+          emailOutbox.push({ to: active.order.client.email, ...incidentEmail(
+            `Proxy ${proxyId} is healthy again`, [notice.emailLine], `/orders/${active.orderId}`, 'View order') });
+        }
       }
     }
     await log(tx, actor.id, 'PROXY.MARK_HEALTHY', 'PROXY', proxyId,

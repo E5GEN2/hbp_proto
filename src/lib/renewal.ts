@@ -131,3 +131,63 @@ export function renewalBase(expiresAt: Date | null, durationDays: number, now: D
   if (expiresAt && expiresAt.getTime() + durationDays * 86_400_000 > now.getTime()) return expiresAt;
   return now;
 }
+
+// ── Admin Extend (audit OPS-03) ────────────────────────────────────────────
+// One rule for the date the dialog shows and the date the server saves.
+//   · An EXPIRED order that holds no proxies starts a FRESH term: its proxies
+//     went back to the pool at expiry, so it is re-provisioned and the granted
+//     days count from now.
+//   · Every other order is extended from its current expiry (renewalBase: in
+//     grace the days already spent are not handed back as a bonus).
+export function extendStartsFreshTerm(status: string, liveAssignments: number): boolean {
+  return status === 'EXPIRED' && liveAssignments === 0;
+}
+
+export function extendedExpiry(
+  o: { status: string; expiresAt: Date | null; liveAssignments: number },
+  days: number,
+  now: Date,
+): Date {
+  const base = extendStartsFreshTerm(o.status, o.liveAssignments) ? now : renewalBase(o.expiresAt, days, now);
+  return new Date(base.getTime() + days * 86_400_000);
+}
+
+/** Periods the Extend dialog offers: 7 / 30 / 90 and the plan's own term. */
+export function extendPeriodOptions(planDays: number): number[] {
+  return [...new Set([7, 30, 90, planDays])].filter(d => Number.isInteger(d) && d >= 1).sort((a, b) => a - b);
+}
+
+// ── Mark healthy (audit OPS-02) ────────────────────────────────────────────
+// What the client is told when a faulty proxy on their order is healed.
+//   · The order is not live (suspended, expired, cancelled): nothing — the
+//     client has no access to its proxies, "working" would be untrue.
+//   · The order was not flagged as short of proxies: nothing.
+//   · The flag is the client's own replacement request: the proxy works again
+//     and the request stays open (only the admin's Replace closes it).
+//   · Every proxy serves again: "no replacement needed".
+//   · Others are still faulty or missing: say so — never "no replacement
+//     needed". Proxies never delivered (PAID_NOT_PROVISIONED) are "still being
+//     provisioned", not "replaced".
+export function healNotice(a: {
+  proxyId: string; orderId: string; orderStatus: string;
+  exception: string | null; clientRequest: boolean; live: number; qty: number;
+}): { level: 'SUCCESS' | 'INFO'; text: string; emailLine: string } | null {
+  if (a.orderStatus !== 'ACTIVE' && a.orderStatus !== 'PROVISIONING') return null;
+  if (a.exception !== 'REPLACEMENT_PENDING' && a.exception !== 'PAID_NOT_PROVISIONED') return null;
+  const head = `Proxy ${a.proxyId} on order ${a.orderId} is healthy again`;
+  const htmlHead = `Proxy <strong>${a.proxyId}</strong> on order <strong>${a.orderId}</strong> is healthy again`;
+  if (a.clientRequest) {
+    return { level: 'INFO', text: `${head} — your replacement request is still open`, emailLine: `${htmlHead}. Your replacement request is still open.` };
+  }
+  if (a.live >= a.qty) {
+    return { level: 'SUCCESS', text: `${head} — no replacement needed`, emailLine: `${htmlHead} — no replacement is needed.` };
+  }
+  const rest = a.exception === 'PAID_NOT_PROVISIONED'
+    ? 'the remaining proxies are still being provisioned'
+    : 'a replacement for the rest is still being arranged';
+  return {
+    level: 'INFO',
+    text: `${head} — ${a.live}/${a.qty} proxies working, ${rest}`,
+    emailLine: `${htmlHead}. ${a.live} of ${a.qty} proxies are working — ${rest}.`,
+  };
+}

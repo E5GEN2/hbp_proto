@@ -221,7 +221,10 @@ export const authOptions: NextAuthOptions = {
           throw new Error('Too many sign-in attempts. Please wait a few minutes and try again.');
         }
 
-        const user = await prisma.user.findUnique({ where: { email } });
+        // A fault that is not a verdict on the password (database down, pool
+        // exhausted) must not cost the address its budget: give the slot back.
+        const giveBack = <T,>(p: Promise<T>) => p.catch(e => { if (throttled) releaseLoginAttempt(ip); throw e; });
+        const user = await giveBack(prisma.user.findUnique({ where: { email } }));
         const ua = loginUa(req);
 
         // Per-account tier — before bcrypt, so a refused guess learns nothing
@@ -238,7 +241,7 @@ export const authOptions: NextAuthOptions = {
           throw new Error(throttleMessage(held));
         }
 
-        const ok = user ? await bcrypt.compare(credentials.password, user.passwordHash) : false;
+        const ok = user ? await giveBack(bcrypt.compare(credentials.password, user.passwordHash)) : false;
         if (!user || !ok) {
           if (throttled) recordLoginFailure(ip, user?.id ?? loginGhostKey(email)); // count failures only
           noteFailedLogin();

@@ -4,10 +4,13 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { nextUserId } from '@/lib/id';
 import { sendEmail, welcomeEmail, emailEnabled } from '@/lib/email';
-import { clientIp, hitRateLimit } from '@/lib/rate-limit';
+import { clientIp, hitRateLimit, peekRateLimit } from '@/lib/rate-limit';
 import { passwordPolicyError } from '@/lib/password-policy';
 import { issueVerification } from '@/lib/email-verification';
 import { safeReturn } from '@/lib/safe-return';
+import { sendAdminTelegram, adminBurstAlert } from '@/lib/telegram';
+import { appUrl } from '@/lib/app-url';
+import { BURST_WINDOW_MS, BurstMeter, SIGNUP_BURST_ALERT, SIGNUP_DAY_ALERT, isUndeliverableEmail } from '@/lib/abuse-guard';
 
 const Schema = z.object({
   name: z.string().min(2).max(80),
@@ -21,6 +24,37 @@ const ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const SIGNUP_LIMIT = 3; // accounts per IP per hour
 const SIGNUP_GLOBAL_LIMIT = 30; // accounts per hour site-wide — backstop if per-IP keying fails
 const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
+// Site-wide burst cap (probe of 2026-12-13: 10 accounts in 17 seconds, each
+// from a different IP — the per-IP limits never fired and the hourly backstop
+// was not reached). Normal traffic is 0–3 sign-ups a day.
+const SIGNUP_BURST_LIMIT = 8; // accounts per 10 minutes site-wide
+const SIGNUP_BURST_WINDOW_MS = 10 * 60 * 1000;
+
+// Ops signals: a burst of new accounts, and the moment a site-wide cap starts
+// refusing sign-ups (real visitors are refused too while it is full).
+const signups = new BurstMeter(SIGNUP_BURST_ALERT, BURST_WINDOW_MS);
+// Slow meter: a source that paces itself under the 10-minute threshold.
+const signupsDay = new BurstMeter(SIGNUP_DAY_ALERT, 24 * 3_600_000, 6 * 3_600_000);
+const capped = new BurstMeter(1, BURST_WINDOW_MS);
+
+function alertOps(meter: BurstMeter, kind: 'signup' | 'signup_capped', window: string) {
+  const now = Date.now();
+  if (!meter.hit(now)) return;
+  void sendAdminTelegram(adminBurstAlert({
+    kind, count: meter.count, window, adminUrl: appUrl('/admin/logs?type=auth'),
+  })).then(ok => { if (!ok) meter.undelivered(now); }).catch(() => {});
+}
+
+// A site-wide cap is full: nothing this visitor did, and nothing they can
+// fix — say so, instead of the "too many attempts" a per-IP limit gives.
+function paused(retryAfterSec: number) {
+  alertOps(capped, 'signup_capped', '10 minutes');
+  const minutes = Math.max(1, Math.ceil(retryAfterSec / 60));
+  return NextResponse.json(
+    { error: `Sign-ups are briefly paused. Please try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.` },
+    { status: 429, headers: { 'Retry-After': String(retryAfterSec) } },
+  );
+}
 
 function tooMany(retryAfterSec: number) {
   return NextResponse.json(
@@ -40,6 +74,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: parse.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 });
   }
   const { name, email, password } = parse.data;
+  // example.com, *.test and the like have no mailbox: the verification code
+  // could never arrive, so the account could never be used.
+  if (isUndeliverableEmail(email)) {
+    return NextResponse.json({ error: 'Please use a real email address — we send the verification code to it.' }, { status: 400 });
+  }
   const returnPath = safeReturn(parse.data.return);
 
   // Owner item 1: 8+ chars, an uppercase letter, a digit — one shared policy
@@ -54,10 +93,18 @@ export async function POST(req: Request) {
 
   // Counted after the duplicate check so probing an existing email
   // consumes attempt slots only, not signup slots.
+  // The site-wide caps are looked at first WITHOUT taking a slot: a visitor
+  // refused because the site is full must not lose their own per-IP slots on
+  // retries that created no account.
+  const siteWait = peekRateLimit('register:new:burst', SIGNUP_BURST_LIMIT, SIGNUP_BURST_WINDOW_MS)
+    || peekRateLimit('register:new:global', SIGNUP_GLOBAL_LIMIT, SIGNUP_WINDOW_MS);
+  if (siteWait) return paused(siteWait);
   const signupWait = hitRateLimit(`register:new:${ip}`, SIGNUP_LIMIT, SIGNUP_WINDOW_MS);
   if (signupWait) return tooMany(signupWait);
-  const globalWait = hitRateLimit('register:new:global', SIGNUP_GLOBAL_LIMIT, SIGNUP_WINDOW_MS);
-  if (globalWait) return tooMany(globalWait);
+  // No await between the look and the take, so the caps cannot be overshot.
+  const globalWait = hitRateLimit('register:new:burst', SIGNUP_BURST_LIMIT, SIGNUP_BURST_WINDOW_MS)
+    || hitRateLimit('register:new:global', SIGNUP_GLOBAL_LIMIT, SIGNUP_WINDOW_MS);
+  if (globalWait) return paused(globalWait);
 
   const id = await nextUserId();
   const passwordHash = await bcrypt.hash(password, 10);
@@ -96,6 +143,8 @@ export async function POST(req: Request) {
       },
     })
     .catch(() => {});
+  alertOps(signups, 'signup', '10 minutes');
+  alertOps(signupsDay, 'signup', '24 hours');
   let sent = true;
   if (requireVerification) {
     // The welcome email moves to AFTER verification (confirm route) — the

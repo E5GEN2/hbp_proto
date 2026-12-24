@@ -10,6 +10,7 @@ import { TELEGRAM_SUPPORT_URL } from './support';
 
 import { appUrl } from './app-url';
 import { BRAND_FULL, BRAND_WORDMARK } from './brand';
+import { UNVERIFIED_ACCOUNT_TTL_DAYS } from './abuse-guard';
 
 const RESEND_API = 'https://api.resend.com/emails';
 
@@ -127,9 +128,9 @@ export function emailVerificationEmail(code: string, link: string, ttlMinutes: n
       p('Or simply click the button:') +
       cta('Verify email', link) +
       p(`The code and link expire in <strong>${ttlMinutes} minutes</strong>. If the button doesn't work, copy this address into your browser:<br><a href="${link}" style="color:${GOLD};word-break:break-all;">${link}</a>`) +
-      p(`If you didn’t create a ${BRAND_FULL} account, you can safely ignore this email.`),
+      p(`If you didn’t create a ${BRAND_FULL} account, you can safely ignore this email — an account that is not confirmed is removed after ${UNVERIFIED_ACCOUNT_TTL_DAYS} days.`),
     ),
-    text: `Your ${BRAND_FULL} verification code: ${code}\nOr verify by link: ${link}\nThe code and link expire in ${ttlMinutes} minutes. If you didn't sign up, ignore this email.`,
+    text: `Your ${BRAND_FULL} verification code: ${code}\nOr verify by link: ${link}\nThe code and link expire in ${ttlMinutes} minutes. If you didn't sign up, ignore this email: an account that is not confirmed is removed after ${UNVERIFIED_ACCOUNT_TTL_DAYS} days.`,
   };
 }
 

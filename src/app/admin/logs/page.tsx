@@ -21,7 +21,8 @@ const LOG_ACTION_CHIP: Record<string, string> = {
   'PLAN.UPDATE': 'active', 'PLAN.CREATE': 'new', 'PLAN.DELETE': 'suspended',
   'CLIENT.BLOCK': 'suspended', 'CLIENT.UNBLOCK': 'active', 'CLIENT.RISK_UPDATE': 'pending',
   'CRON.HEALTH_CHECK': 'provisioning', 'FLAG.UPDATE': 'active', 'PROVIDER.UPDATE': 'active',
-  'AUTH.LOGIN': 'assigned', 'AUTH.LOGIN_FAILED': 'failed',
+  'AUTH.LOGIN': 'assigned', 'AUTH.LOGIN_FAILED': 'failed', 'AUTH.LOGIN_THROTTLED': 'failed',
+  'CLIENT.DELETE': 'suspended',
 };
 
 const ROLE_SLUG: Record<string, string> = {
@@ -179,7 +180,7 @@ export default async function AdminLogsPage(props: { searchParams: Promise<Recor
                       <td className="col-status"><span className={`role-chip ${roleSlug}`}>{roleLabel}</span></td>
                       <td className="col-status"><span className={`chip ${chipCls}`}>{l.action}</span></td>
                       <td className="col-id">
-                        {path && l.objectId
+                        {path && l.objectId && l.action !== 'CLIENT.DELETE'
                           ? <Link href={`/admin/${path}/${l.objectId}`} className="td-link">{l.objectId}</Link>
                           : l.objectId ? <span>{l.objectId}</span> : <span className="muted">—</span>}
                       </td>

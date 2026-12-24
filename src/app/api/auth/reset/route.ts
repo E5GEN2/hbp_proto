@@ -6,7 +6,8 @@ import { prisma } from '@/lib/prisma';
 import { passwordPolicyError } from '@/lib/password-policy';
 import { sendEmail, passwordChangedEmail } from '@/lib/email';
 import { clientIp, clearRateLimit } from '@/lib/rate-limit';
-import { loginAccountKey, loginIpKey, resetDetail } from '@/lib/abuse-guard';
+import { loginAccountKey, resetDetail } from '@/lib/abuse-guard';
+import { forgiveLoginFailures } from '@/lib/login-throttle';
 
 const Schema = z.object({
   token: z.string().min(20).max(200),
@@ -58,9 +59,11 @@ export async function POST(req: Request) {
   // a hijacked reset link must not complete an account takeover silently.
   // Best-effort — the reset itself already committed.
   // The reset proved the mailbox. Whoever completed it must be able to sign
-  // in now: drop the failures this address collected while the account was
-  // held, and the account's short-term attempt count.
-  clearRateLimit(loginIpKey(ip));
+  // in now: take back the failures this address collected against THIS
+  // account while it was held (not the address's whole bucket — a reset of
+  // one's own account must not wipe guesses aimed at others, audit ACC-03),
+  // and the account's short-term attempt count.
+  forgiveLoginFailures(ip, row.userId);
   clearRateLimit(loginAccountKey(row.userId));
 
   await sendEmail({ to: row.user.email, ...passwordChangedEmail() });

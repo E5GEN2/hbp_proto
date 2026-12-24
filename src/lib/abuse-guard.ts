@@ -80,6 +80,18 @@ export function loginIpKey(ip: string): string {
   return `login:ip:${(knownIpPrefix(v) ?? v).trim() || 'unknown'}`;
 }
 
+// Per-IP tier. 20, not the earlier 10: since audit ACC-03 a successful
+// sign-in no longer empties the bucket for everybody behind a shared address
+// (see login-throttle.ts), so the room for honest mistakes is doubled instead.
+export const LOGIN_IP_MAX = 20;
+export const LOGIN_IP_WINDOW_MS = 15 * 60_000;
+
+/** Bucket of the failures one IP unit made against one target — a user id,
+    or a loginGhostKey for an email with no account. */
+export function loginPairKey(ip: string, target: string): string {
+  return `login:pair:${loginIpKey(ip).slice('login:ip:'.length)}|${target}`;
+}
+
 /** Bucket key of the per-account burst tier, for a registered account. */
 export function loginAccountKey(userId: string): string {
   return `login:acct:${userId}`;

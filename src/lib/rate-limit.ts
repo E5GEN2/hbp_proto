@@ -53,7 +53,22 @@ export function recordHit(key: string, windowMs: number): void {
   buckets.set(key, hits);
 }
 
-/** Drop a bucket entirely (e.g. on a successful login). */
+/** Hits still inside the window, without recording one. */
+export function countHits(key: string, windowMs: number): number {
+  const now = Date.now();
+  return (buckets.get(key) ?? []).filter(t => t > now - windowMs).length;
+}
+
+/** Remove the `n` newest hits of a bucket (the rest keep their age). */
+export function forgiveHits(key: string, n: number): void {
+  if (n <= 0) return;
+  const hits = buckets.get(key);
+  if (!hits) return;
+  const left = hits.slice(0, Math.max(0, hits.length - n));
+  if (left.length) buckets.set(key, left); else buckets.delete(key);
+}
+
+/** Drop a bucket entirely. */
 export function clearRateLimit(key: string): void {
   buckets.delete(key);
 }

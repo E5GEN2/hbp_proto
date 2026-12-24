@@ -8,7 +8,9 @@ import {
 } from '../src/lib/abuse-guard';
 import { loginDetail, maskEmail } from '../src/lib/auth-audit';
 import { adminBurstAlert, adminLoginThrottleAlert } from '../src/lib/telegram';
-import { hitRateLimit } from '../src/lib/rate-limit';
+import { hitRateLimit, countHits, forgiveHits, recordHit } from '../src/lib/rate-limit';
+import { ipHeldFor, recordLoginFailure, forgiveLoginFailures } from '../src/lib/login-throttle';
+import { LOGIN_IP_MAX, loginPairKey } from '../src/lib/abuse-guard';
 
 let pass = 0, fail = 0;
 function eq(label: string, got: unknown, want: unknown) {
@@ -105,6 +107,51 @@ const key = `login:acct:test-${process.pid}`;
 const waits = Array.from({ length: LOGIN_ACCT_MAX + 2 }, () => hitRateLimit(key, LOGIN_ACCT_MAX, 15 * 60_000));
 eq('first 10 attempts pass', waits.slice(0, LOGIN_ACCT_MAX).every(w => w === 0), true);
 eq('attempts 11 and 12 are refused', waits.slice(LOGIN_ACCT_MAX).every(w => w > 0), true);
+
+// ── per-IP tier: a success forgives only its own account's failures (ACC-03) ─
+{
+  const k = `t:forgive-${process.pid}`;
+  for (let i = 0; i < 5; i++) recordHit(k, 60_000);
+  eq('countHits reads without recording', [countHits(k, 60_000), countHits(k, 60_000)], [5, 5]);
+  forgiveHits(k, 2);
+  eq('forgiveHits removes that many', countHits(k, 60_000), 3);
+  forgiveHits(k, 0);
+  eq('forgiveHits(0) removes nothing', countHits(k, 60_000), 3);
+  forgiveHits(k, 99);
+  eq('forgiveHits past the end empties the bucket', countHits(k, 60_000), 0);
+  forgiveHits('t:never-seen', 3);
+  eq('forgiveHits on a missing bucket is a no-op', countHits('t:never-seen', 60_000), 0);
+}
+eq('pair key: IPv4', loginPairKey('73.12.4.9', 'USR-0001'), 'login:pair:73.12.4.9|USR-0001');
+eq('pair key: one /64 is one unit', loginPairKey('2a01:cb00:1:2::1', 'USR-0001'), loginPairKey('2A01:CB00:1:2:9:8:7:6', 'USR-0001'));
+{
+  // The bypass from the audit: guess at victims, sign in to my own account, repeat.
+  const atk = '198.51.100.77';
+  let refusedAt = 0;
+  for (let i = 1; i <= 60 && !refusedAt; i++) {
+    if (ipHeldFor(atk)) { refusedAt = i; break; }
+    recordLoginFailure(atk, `USR-victim-${i % 7}`);
+    if (i % 9 === 0) forgiveLoginFailures(atk, 'USR-attacker');   // own-account sign-in
+  }
+  eq('guess-then-sign-in-to-own-account is held after LOGIN_IP_MAX failures', refusedAt, LOGIN_IP_MAX + 1);
+}
+{
+  // An honest person: mistypes their own password, then gets it right.
+  const me = '198.51.100.78';
+  for (let i = 0; i < 6; i++) recordLoginFailure(me, 'USR-me');
+  recordLoginFailure(me, 'USR-colleague');   // somebody else on the same address
+  forgiveLoginFailures(me, 'USR-me');
+  let room = 0;
+  while (!ipHeldFor(me) && room < 100) { recordLoginFailure(me, 'USR-x'); room++; }
+  eq('own mistypes are forgiven by own success; the colleague\'s failure stays', room, LOGIN_IP_MAX - 1);
+  forgiveLoginFailures(me, 'USR-me');
+  eq('a second success with nothing to forgive changes nothing', ipHeldFor(me) > 0, true);
+}
+{
+  const a = '198.51.100.79';
+  recordLoginFailure(a, 'USR-a');
+  eq('an unreadable address has its own unit', ipHeldFor('unknown'), 0);
+}
 
 // ── BurstMeter ────────────────────────────────────────────────────────────
 const T0 = 1_000_000;

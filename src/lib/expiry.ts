@@ -65,9 +65,9 @@ export function needsRenewal(status: string, expiresAt: Date | number | null | u
 export type PayHold = '' | 'confirming' | 'underpaid';
 
 /** The manual Renew button: an ACTIVE order with at most 7 days left or
-    already past its end date (the same reach as the set above) — unless the
-    server would refuse the renewal anyway (`blocked`: a payment hold, or the
-    plan no longer allows renewals). Past the end date the button is safe only
+    already past its end date (the same reach as the set above) — unless
+    `blocked`: past the end date with a payment hold, where the chip says why
+    ("Confirming" / "Underpaid") and the server would refuse anyway. Past the end date the button is safe only
     because every renewal request carries the end date the client saw
     (renewalStale below). */
 export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, blocked = false): boolean {

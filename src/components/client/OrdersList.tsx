@@ -28,10 +28,8 @@ export type OrderRow = {
   // renewal, the card offers "Buy again" (a fresh order) instead of "Renew".
   // Computed server-side via renewalClosed() (renewal-policy PR).
   pastGrace: boolean;
-  /** A payment that stops a renewal (on its way, under verification, or incomplete) — no Renew. */
+  /** A payment that stops a renewal (on its way, under verification, or incomplete). */
   payHold: PayHold;
-  /** The plan still allows renewals (the server refuses otherwise) — no Renew when false. */
-  renewalAllowed: boolean;
 };
 
 type Tab = 'active' | 'expiring' | 'past';
@@ -227,8 +225,10 @@ function OrderCard({
   const x = expiryInfo(o.expiresAt, now);
   const b = { tone: expiryTone(x, o.status === 'ACTIVE' ? o.payHold : ''), label: expiryLabel(o.status, x, o.payHold) };
   const chip = renewalChip(x, o.payHold);
-  // The server refuses a renewal in both cases, so no Renew button of any kind.
-  const renewBlocked = o.payHold !== '' || !o.renewalAllowed;
+  // Past the end date a payment hold replaces the Renew button: the chip and
+  // the label say why ("Confirming" / "Underpaid"). Everywhere else the button
+  // stays as before and the server's refusal text is the explanation.
+  const renewBlocked = o.payHold !== '' && !!x?.past;
   const expiringSoon = needsRenewal(o.status, o.expiresAt, now);
   const statusLower = o.status.toLowerCase();
   const payLower = o.paymentStatus.toLowerCase();
@@ -282,7 +282,7 @@ function OrderCard({
         Buy again
       </Link>
     );
-  } else if (o.status === 'EXPIRED' && !renewBlocked) {
+  } else if (o.status === 'EXPIRED') {
     actions = (
       <button className="btn primary" onClick={e => { stop(e); onRenew(); }} disabled={busy}>
         {busy ? '…' : 'Renew'}

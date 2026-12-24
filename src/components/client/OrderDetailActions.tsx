@@ -14,15 +14,13 @@ import * as CA from '@/lib/ui-actions/client-actions';
 //   expired, past grace  → Buy again (fresh order — proxies were released)
 //   new + pending        → Complete payment + Cancel order
 export function ClientOrderDetailActions({
-  orderId, status, paymentStatus, autoRenew, expiringActive, renewBlocked, expiresAtMs, pastGrace, buyAgainHref,
+  orderId, status, paymentStatus, autoRenew, expiringActive, expiresAtMs, pastGrace, buyAgainHref,
 }: {
   orderId: string;
   status: string;
   paymentStatus: string;
   autoRenew: boolean;
   expiringActive: boolean;
-  /** A payment hold or a plan without renewals: the server refuses, so no Renew. */
-  renewBlocked: boolean;
   /** The end date this page shows — sent with a renewal so the server can
       refuse when the order was renewed in the meantime. */
   expiresAtMs: number | null;
@@ -94,7 +92,7 @@ export function ClientOrderDetailActions({
           // Grace over → proxies released; a contiguous renewal isn't possible.
           // "Buy again" is a fresh checkout of the same terms (no renewOf).
           ? <Link className="btn primary" href={buyAgainHref}>Buy again</Link>
-          : !renewBlocked && <button className="btn primary" onClick={doRenew} disabled={pending}>{pending ? '…' : 'Renew'}</button>
+          : <button className="btn primary" onClick={doRenew} disabled={pending}>{pending ? '…' : 'Renew'}</button>
       )}
       {isPending && (
         <>

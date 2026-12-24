@@ -34,8 +34,8 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   // Money on its way or under verification: the server refuses a renewal, so
   // no Renew button, and the order reads "Confirming" rather than "Past due".
   const hold = payHold(order.payments);
-  // …and the plan may no longer allow renewals: the server refuses both.
-  const renewBlocked = hold !== '' || !order.plan.renewalAllowed;
+  // Only past the end date, where the chip below says why (same rule as the list).
+  const renewBlocked = hold !== '' && !!order.expiresAt && order.expiresAt.getTime() <= nowMs;
   const expiringActive = canRenewNow(order.status, order.expiresAt, nowMs, renewBlocked);
   // Same chip as the Orders list (one rule, lib/expiry.ts).
   const dueChip = needsRenewal(order.status, order.expiresAt, nowMs) ? renewalChip(expiryInfo(order.expiresAt, nowMs), hold) : null;
@@ -122,7 +122,6 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
                 paymentStatus={order.paymentStatus}
                 autoRenew={order.autoRenew}
                 expiringActive={expiringActive}
-                renewBlocked={renewBlocked}
                 expiresAtMs={order.expiresAt ? order.expiresAt.getTime() : null}
                 pastGrace={pastGrace}
                 buyAgainHref={buyAgainHref}

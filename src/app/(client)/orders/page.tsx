@@ -48,7 +48,6 @@ export default async function ClientOrdersPage(props: { searchParams: Promise<{ 
     // again" instead of "Renew" (the server enforces the same predicate).
     pastGrace: renewalClosed(o.expiresAt, o.assignments.length, graceClient, tierGrace, nowMs),
     payHold: payHold(o.payments),
-    renewalAllowed: o.plan.renewalAllowed,
   }));
 
   return (

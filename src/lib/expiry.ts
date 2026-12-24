@@ -58,21 +58,52 @@ export function needsRenewal(status: string, expiresAt: Date | number | null | u
   return !!x && (x.expiringSoon || x.past);
 }
 
-/** The manual Renew button: ACTIVE, not ended yet, at most 7 days left (the
-    same window on the list and on the order page). NOT offered past the end
-    date: there the auto-renew retry (sweep, and at once after a deposit) is
-    the renewal path, and a manual renewal next to it can charge a second
-    term. Offering it needs the checkout to detect "already renewed" first. */
-export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
-  return status === 'ACTIVE' && !!expiryInfo(expiresAt, now)?.expiringSoon;
+/** The manual Renew button: an ACTIVE order with at most 7 days left or
+    already past its end date (the same reach as the set above) — unless a
+    payment for it is being confirmed or verified (`paymentConfirming`): the
+    server refuses a renewal then, and a second payment would be a second
+    charge. Past the end date the button is safe only because every renewal
+    request carries the end date the client saw (renewalStale below). */
+export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, paymentConfirming = false): boolean {
+  return !paymentConfirming && needsRenewal(status, expiresAt, now);
 }
 
 /** Day label for an order card. An ACTIVE order past its end date is not
-    "expired" (its proxies work): it reads "Due 5h ago". */
-export function expiryLabel(status: string, x: ExpiryInfo | null): string {
+    "expired" (its proxies work): "Due 5h ago", or "Payment confirming" while
+    its renewal payment is on the way. */
+export function expiryLabel(status: string, x: ExpiryInfo | null, paymentConfirming = false): string {
   if (!x) return '';
-  return status === 'ACTIVE' && x.past ? x.label.replace(/^Expired/, 'Due') : x.label;
+  if (status === 'ACTIVE' && x.past) return paymentConfirming ? 'Payment confirming' : x.label.replace(/^Expired/, 'Due');
+  return x.label;
 }
+
+/** Chip for an order in the renewal set. */
+export function renewalChip(x: ExpiryInfo | null, paymentConfirming = false): { text: string; tone: string } {
+  if (x?.past) return paymentConfirming ? { text: 'Confirming', tone: 'warning' } : { text: 'Past due', tone: 'danger' };
+  return { text: 'Expiring', tone: x?.tone || 'warning' };
+}
+
+// ── "Already renewed" guard ────────────────────────────────────────────────
+// A renewal request says which end date the client was looking at. If the
+// order's end date is different now, something else renewed (or changed) it in
+// between — auto-renew right after a top-up, the sweep's retry, another tab,
+// an admin — and paying again would buy a SECOND term the client did not ask
+// for. The request is refused and nothing is charged.
+
+/** undefined = the caller sent no expectation (old link / old client): no check. */
+export function renewalStale(expectedMs: number | null | undefined, current: Date | null | undefined): boolean {
+  if (expectedMs === undefined) return false;
+  return (current ? current.getTime() : null) !== expectedMs;
+}
+
+/** `exp` URL parameter → expected end date in ms, or undefined when absent/garbage. */
+export function parseExpectedExpiry(raw: string | undefined): number | undefined {
+  if (!raw || !/^\d{1,16}$/.test(raw)) return undefined;
+  return Number(raw);
+}
+
+export const RENEWAL_STALE_COPY = (orderId: string, endsAt: string | null) =>
+  `Order ${orderId} has changed since this page was opened${endsAt ? ` — it now ends on ${endsAt}` : ''}. It may already have been renewed. Nothing was charged.`;
 
 // ── Dashboard "Recent activity" facts (audit CLI-02) ───────────────────────
 

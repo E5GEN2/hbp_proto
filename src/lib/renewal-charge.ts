@@ -73,6 +73,21 @@ export function isAbandonable(p: ChargeLike): boolean {
   return p.status === 'AWAITING' && p.renewalDiscountApplied !== null && !fundsSignal(p.npStatus);
 }
 
+/** Prisma `payments` include for a page that needs paymentConfirming(). */
+export const IN_FLIGHT_INCLUDE = {
+  where: { OR: [{ status: 'MANUAL_REVIEW' as const }, { status: 'AWAITING' as const, renewalDiscountApplied: { not: null } }] },
+  select: { status: true, npStatus: true, createdAt: true, renewalDiscountApplied: true },
+};
+
+/** Client pages: is money for this order visibly on its way or under
+    verification? Then the server refuses any renewal (blocksBalanceRenewal),
+    so the Renew button is hidden and the order reads "Payment confirming"
+    instead of "Past due". An awaiting charge with no transfer seen does not
+    count: the client may still renew from the balance (it retires that charge). */
+export function paymentConfirming(payments: ChargeLike[]): boolean {
+  return payments.some(blocksBalanceRenewal);
+}
+
 /** Does this payment hold the sweep? While it does: no "auto-renew failed"
     notice or attempt stamp, an auto-renew order past grace is not expired,
     and the proxies are not released. Valid inside grace as well (there the

@@ -23,6 +23,8 @@ import { ResumePayPanel, DepositResumePanel } from './ResumePayPanel';
 import { DepositSuccess } from './DepositSuccess';
 import type { PayPanelData } from '@/components/client/CryptoPayPanel';
 import { renewalChargeSuperseded } from '@/lib/renewal-charge';
+import { parseExpectedExpiry, renewalStale } from '@/lib/expiry';
+import { fmtDate } from '@/lib/date';
 
 // Payment row → the client pay panel's props (direct in-portal payments only).
 function toPanelData(p: { id: string; payCurrency: string | null; payAmount: any; payAddress: string | null; payinExtraId: string | null; payExpiresAt: Date | null }): PayPanelData {
@@ -43,7 +45,7 @@ export default async function CheckoutPage(
     searchParams: Promise<{
       duration?: string; qty?: string; autoExtend?: string; location?: string; step?: string;
       kind?: string; amount?: string; returnTo?: string;
-      resume?: string; renewOf?: string; ref?: string;
+      resume?: string; renewOf?: string; ref?: string; exp?: string;
       success?: string; renewed?: string;
     }>;
   }
@@ -468,6 +470,38 @@ export default async function CheckoutPage(
     if (!renewalOrder || renewalOrder.clientId !== session!.user.id) {
       notFound();
     }
+    // "Already renewed" guard. `exp` is the end date this renewal was started
+    // for. It rides in the URL so it survives the deposit round-trip ("Add
+    // funds" → "Continue checkout"): a top-up re-runs auto-renew, and coming
+    // back to pay here would then buy a SECOND term. A link without `exp` gets
+    // the current end date pinned first; the place route checks it again.
+    const expParam = parseExpectedExpiry(searchParams.exp);
+    if (expParam === undefined && renewalOrder.expiresAt) {
+      const q = new URLSearchParams();
+      for (const [k, v] of Object.entries(searchParams)) if (typeof v === 'string' && k !== 'exp') q.set(k, v);
+      q.set('exp', String(renewalOrder.expiresAt.getTime()));
+      redirect(`/checkout?${q.toString()}`);
+    }
+    if (renewalStale(expParam, renewalOrder.expiresAt)) {
+      return (
+        <>
+          <ClientTopbar title="Checkout" balance={Number(me.balance)} />
+          <main style={{ padding: 24, maxWidth: 720, margin: '0 auto' }}>
+            <div className="panel" style={{ padding: 24 }}>
+              <h2 style={{ marginTop: 0, color: 'var(--text)' }}>This order has changed</h2>
+              <p style={{ color: 'var(--muted)' }}>
+                Order {renewalOrder.id} {renewalOrder.expiresAt ? <>now ends on <strong>{fmtDate(renewalOrder.expiresAt)}</strong></> : 'no longer has the end date this page was opened for'}.
+                {' '}It may already have been renewed — for example by auto-renew after a top-up. Nothing was charged here.
+              </p>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Link href={`/orders/${renewalOrder.id}`} className="btn primary">View order</Link>
+                <Link href="/billing" className="btn ghost">Billing</Link>
+              </div>
+            </div>
+          </main>
+        </>
+      );
+    }
     // Once past grace AND its proxies are released a renewal is no longer
     // contiguous, so the client buys a fresh order (renewal-policy PR). The
     // renewal client is the signed-in user, so `me` carries the tier + grace
@@ -649,6 +683,7 @@ export default async function CheckoutPage(
           allowCard={allowCard}
           allowCrypto={allowCrypto}
           renewOf={renewalOrder?.id}
+          renewExpiry={renewalOrder ? (renewalOrder.expiresAt ? renewalOrder.expiresAt.getTime() : null) : undefined}
           autoRenewEditable={renewalOrder?.status === 'ACTIVE'}
           renewalDiscount={renewalOrder ? (() => { const rp = renewalPricing(renewalOrder.plan, renewalOrder, me); return { label: rp.label, total: rp.total }; })() : null}
           clientDiscount={!renewalOrder && me.clientDiscountPct ? { label: `−${me.clientDiscountPct}%` } : null}

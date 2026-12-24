@@ -266,6 +266,10 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
           status: freshOrd.status === 'EXPIRED' ? 'ACTIVE' : freshOrd.status,
           renewalBucket: 'RENEWED',
           lastReminderAt: null,
+          // A renewed order starts its next term with no failed-auto-renew stamp:
+          // the sweep sends its "auto-renew failed" notice only on the first
+          // failure of a term, and a stale stamp would make the next one silent.
+          autoRenewLastAttemptAt: null,
           exception: freshOrd.exception === 'RENEWAL_NOT_EXTENDED' ? null : freshOrd.exception,
         },
       });

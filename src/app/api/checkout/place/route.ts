@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { planOpenToClients } from '@/lib/checkout-policy';
+import { renewalStale, RENEWAL_STALE_COPY } from '@/lib/expiry';
 import { getServerSession } from 'next-auth';
 import { z } from 'zod';
 import { authOptions } from '@/lib/auth';
@@ -36,6 +37,12 @@ const Schema = z.object({
   // editing the client discount / plan price mid-checkout must not lead to
   // silently debiting a different amount than the one shown (audit B-6).
   expectedTotal: z.number().optional(),
+  // Renewals: the order's end date (ms) the checkout page was opened for.
+  // Guard only — the server refuses (409) when the order's end date is no
+  // longer this one: it was renewed in between (auto-renew right after the
+  // deposit made from this very page is the common case) and paying again
+  // would charge a second term.
+  expectedExpiry: z.number().nullable().optional(),
 });
 
 // What the client pay panel renders — every field comes from OUR stored
@@ -63,7 +70,7 @@ export async function POST(req: Request) {
 
   const parse = Schema.safeParse(await req.json().catch(() => null));
   if (!parse.success) return NextResponse.json({ error: parse.error.issues[0]?.message ?? 'Bad input' }, { status: 400 });
-  const { planId, qty, autoExtend, paymentMethod, renewOf, expectedTotal } = parse.data;
+  const { planId, qty, autoExtend, paymentMethod, renewOf, expectedTotal, expectedExpiry } = parse.data;
 
   // Whitelist-validate the coin up front (both the new-order and the renewal
   // branch create the NP charge with it).
@@ -97,7 +104,7 @@ export async function POST(req: Request) {
   //    proxies (audit B-2 / LIFECYCLE_CONTRACT l.82). Terms come from the
   //    original order server-side; freeze applies to NEW orders only.
   if (renewOf) {
-    return handleRenewal({ renewOf, userId, userBalance: Number(user.balance), paymentMethod, coin, expectedTotal });
+    return handleRenewal({ renewOf, userId, userBalance: Number(user.balance), paymentMethod, coin, expectedTotal, expectedExpiry });
   }
 
   if (await newOrdersFrozen()) {
@@ -428,13 +435,14 @@ export async function POST(req: Request) {
 // Renewal branch. Instant methods (balance/card) extend immediately; crypto
 // creates an AWAITING payment on the original order and the extension happens
 // in /api/checkout/confirm-crypto once the client confirms.
-async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin, expectedTotal }: {
+async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin, expectedTotal, expectedExpiry }: {
   renewOf: string;
   userId: string;
   userBalance: number;
   paymentMethod: 'balance' | 'crypto' | 'card';
   coin: ReturnType<typeof npCoin>; // whitelist-validated by the caller (non-null when crypto+npEnabled)
   expectedTotal?: number; // displayed-total guard, see Schema — never a pricing input
+  expectedExpiry?: number | null; // end-date guard, see Schema
 }) {
   const order = await prisma.order.findUnique({
     where: { id: renewOf },
@@ -447,6 +455,11 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
   }
   if (!order.plan.renewalAllowed) {
     return NextResponse.json({ error: 'Renewals are not available for this plan' }, { status: 400 });
+  }
+  // Already renewed (or otherwise changed) since the page was opened — before
+  // any charge is created, for every payment method.
+  if (renewalStale(expectedExpiry, order.expiresAt)) {
+    return NextResponse.json({ error: RENEWAL_STALE_COPY(order.id, order.expiresAt ? fmtDate(order.expiresAt) : null), expiryChanged: true }, { status: 409 });
   }
   // No term — nothing to extend (R1+R3, mirrors clientRenewOrder): activatedAt
   // null = never delivered; expiresAt null with activatedAt set = clock-held
@@ -681,6 +694,10 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
         activatedAt: freshOrd.activatedAt ?? now,
         renewalBucket: 'RENEWED',
         lastReminderAt: null,
+        // A renewed order starts its next term with no failed-auto-renew stamp:
+        // the sweep sends its "auto-renew failed" notice only on the first
+        // failure of a term, and a stale stamp would make the next one silent.
+        autoRenewLastAttemptAt: null,
         exception: freshOrd.exception === 'RENEWAL_NOT_EXTENDED' ? null : freshOrd.exception,
       },
     });

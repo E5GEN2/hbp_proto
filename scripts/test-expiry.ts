@@ -1,5 +1,6 @@
 // Client-portal expiry rule (audit CLI-03) and dashboard feed facts (CLI-02).
-import { expiryInfo, needsRenewal, canRenewNow, expiryLabel, orderPaidAt, refundDetail, DAY_MS } from '../src/lib/expiry';
+import { expiryInfo, needsRenewal, canRenewNow, expiryLabel, renewalChip, renewalStale, parseExpectedExpiry, RENEWAL_STALE_COPY, orderPaidAt, refundDetail, DAY_MS } from '../src/lib/expiry';
+import { paymentConfirming } from '../src/lib/renewal-charge';
 
 let pass = 0, fail = 0;
 function eq(label: string, got: unknown, want: unknown) {
@@ -52,7 +53,10 @@ eq('ACTIVE, 3 h left', needsRenewal('ACTIVE', NOW + 3 * H, NOW), true);
 eq('ACTIVE, exactly 7 days', needsRenewal('ACTIVE', NOW + 7 * DAY_MS, NOW), true);
 eq('ACTIVE, 8 days left', needsRenewal('ACTIVE', NOW + 8 * DAY_MS, NOW), false);
 eq('ACTIVE, past the end: in the set', needsRenewal('ACTIVE', NOW - H, NOW), true);
-eq('ACTIVE, past the end: no manual Renew button', canRenewNow('ACTIVE', NOW - H, NOW), false);
+eq('ACTIVE, past the end (grace): Renew button', canRenewNow('ACTIVE', NOW - H, NOW), true);
+eq('ACTIVE, past the end, payment confirming: no Renew button', canRenewNow('ACTIVE', NOW - H, NOW, true), false);
+eq('ACTIVE, 3 h left, payment confirming: no Renew button', canRenewNow('ACTIVE', NOW + 3 * H, NOW, true), false);
+eq('ACTIVE, no end date: no Renew button', canRenewNow('ACTIVE', null, NOW), false);
 eq('ACTIVE, 20 min left: Renew button', canRenewNow('ACTIVE', NOW + 20 * 60_000, NOW), true);
 eq('ACTIVE, exactly 7 days: Renew button', canRenewNow('ACTIVE', NOW + 7 * DAY_MS, NOW), true);
 eq('ACTIVE, 7 days + 1 min: no Renew button', canRenewNow('ACTIVE', NOW + 7 * DAY_MS + 60_000, NOW), false);
@@ -68,6 +72,39 @@ eq('label: ACTIVE just past the end', expiryLabel('ACTIVE', at(-60_000)), 'Due <
 eq('label: EXPIRED past the end', expiryLabel('EXPIRED', at(-5 * H)), 'Expired 5h ago');
 eq('label: ACTIVE with time left', expiryLabel('ACTIVE', at(3 * H)), '3h left');
 eq('label: no end date', expiryLabel('ACTIVE', null), '');
+eq('label: past the end, payment confirming', expiryLabel('ACTIVE', at(-5 * H), true), 'Payment confirming');
+eq('label: time left, payment confirming — still the time left', expiryLabel('ACTIVE', at(3 * H), true), '3h left');
+eq('chip: past due', renewalChip(at(-H)), { text: 'Past due', tone: 'danger' });
+eq('chip: past the end, payment confirming', renewalChip(at(-H), true), { text: 'Confirming', tone: 'warning' });
+eq('chip: 3 h left', renewalChip(at(3 * H)), { text: 'Expiring', tone: 'danger' });
+eq('chip: 6 d left has no tone of its own → warning', renewalChip(at(6 * DAY_MS)), { text: 'Expiring', tone: 'warning' });
+
+// "Already renewed" guard: a renewal request names the end date the client saw.
+const E = NOW - 2 * H;
+eq('stale: same end date → go on', renewalStale(E, new Date(E)), false);
+eq('stale: order was renewed meanwhile → refuse', renewalStale(E, new Date(E + 30 * DAY_MS)), true);
+eq('stale: 1 ms apart → refuse', renewalStale(E, new Date(E + 1)), true);
+eq('stale: no expectation sent (old link) → no check', renewalStale(undefined, new Date(E + 30 * DAY_MS)), false);
+eq('stale: expected none, order has none', renewalStale(null, null), false);
+eq('stale: expected none, order has an end date', renewalStale(null, new Date(E)), true);
+eq('stale: expected a date, order has none (clock held)', renewalStale(E, null), true);
+eq('exp param: digits', parseExpectedExpiry(String(E)), E);
+eq('exp param: absent', parseExpectedExpiry(undefined), undefined);
+eq('exp param: empty', parseExpectedExpiry(''), undefined);
+eq('exp param: not a number', parseExpectedExpiry('12a'), undefined);
+eq('exp param: negative', parseExpectedExpiry('-5'), undefined);
+eq('exp param: float', parseExpectedExpiry('1.5'), undefined);
+eq('exp param: too long', parseExpectedExpiry('1'.repeat(17)), undefined);
+eq('stale copy says nothing was charged', /Nothing was charged/.test(RENEWAL_STALE_COPY('ORD-1', '24 Jan 2027')), true);
+eq('stale copy names the new end date', /now ends on 24 Jan 2027/.test(RENEWAL_STALE_COPY('ORD-1', '24 Jan 2027')), true);
+
+// Which payments hide the Renew button (the server would refuse a renewal).
+const ch = (status: string, npStatus: string | null, renewal: boolean | null) => ({ status, npStatus, createdAt: new Date(NOW), renewalDiscountApplied: renewal });
+eq('confirming: none', paymentConfirming([]), false);
+eq('confirming: under manual review', paymentConfirming([ch('MANUAL_REVIEW', null, null)]), true);
+eq('confirming: renewal charge, transfer seen', paymentConfirming([ch('AWAITING', 'confirming', false)]), true);
+eq('confirming: renewal charge, no transfer seen → client may still renew', paymentConfirming([ch('AWAITING', 'waiting', false)]), false);
+eq('confirming: purchase charge awaiting is not a renewal', paymentConfirming([ch('AWAITING', 'confirming', null)]), false);
 
 // CLI-02: paid time and refund wording.
 const placed = new Date(NOW - 5 * DAY_MS);

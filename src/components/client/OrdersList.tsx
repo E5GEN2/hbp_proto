@@ -8,7 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { fmtAdminStamp } from '@/lib/date';
 import { money } from '@/lib/money';
 import * as CA from '@/lib/ui-actions/client-actions';
-import { canRenewNow, expiryInfo, expiryLabel, needsRenewal } from '@/lib/expiry';
+import { canRenewNow, expiryInfo, expiryLabel, needsRenewal, renewalChip } from '@/lib/expiry';
 
 export type OrderRow = {
   id: string;
@@ -28,6 +28,8 @@ export type OrderRow = {
   // renewal, the card offers "Buy again" (a fresh order) instead of "Renew".
   // Computed server-side via renewalClosed() (renewal-policy PR).
   pastGrace: boolean;
+  /** Money for this order is on its way or under verification — no Renew. */
+  paymentConfirming: boolean;
 };
 
 type Tab = 'active' | 'expiring' | 'past';
@@ -84,7 +86,10 @@ export function OrdersList({ orders, initialTab, nowMs }: { orders: OrderRow[]; 
   async function doRenew(id: string) {
     setBusyId(id);
     try {
-      const r = (await CA.clientRenewOrderAction(id)) as { redirect?: string; newExpiry?: string | number | Date };
+      // The end date on the card that was clicked: the server refuses when the
+      // order has been renewed since (auto-renew, another tab) — no second term.
+      const shown = orders.find(o => o.id === id);
+      const r = (await CA.clientRenewOrderAction(id, shown ? shown.expiresAt : undefined)) as { redirect?: string; newExpiry?: string | number | Date };
       if (r?.redirect) {
         toast('Insufficient balance', 'Redirecting to checkout', 'info');
         router.push(r.redirect);
@@ -218,7 +223,8 @@ function OrderCard({
   // One rule for the tab, the chip, the day label and the Renew button
   // (lib/expiry.ts, audit CLI-03).
   const x = expiryInfo(o.expiresAt, now);
-  const b = { tone: x?.tone ?? '', label: expiryLabel(o.status, x) };
+  const b = { tone: x?.tone ?? '', label: expiryLabel(o.status, x, o.paymentConfirming) };
+  const chip = renewalChip(x, o.paymentConfirming);
   const expiringSoon = needsRenewal(o.status, o.expiresAt, now);
   const statusLower = o.status.toLowerCase();
   const payLower = o.paymentStatus.toLowerCase();
@@ -253,12 +259,12 @@ function OrderCard({
     b.label && o.status !== 'CANCELLED' ? (
       <>
         {' '}
-        · <span className={`order-card-days ${b.tone}`}>{b.label}</span>
+        · <span className={`order-card-days ${o.paymentConfirming && x?.past ? 'warning' : b.tone}`}>{b.label}</span>
       </>
     ) : null;
 
   let actions: ReactNode;
-  const expiringActive = canRenewNow(o.status, o.expiresAt, now);
+  const expiringActive = canRenewNow(o.status, o.expiresAt, now, o.paymentConfirming);
   if (o.status === 'EXPIRED' && o.pastGrace) {
     // Grace window is over — its proxies were released, so a contiguous renewal
     // is no longer possible. "Buy again" opens a fresh checkout of the same
@@ -318,7 +324,7 @@ function OrderCard({
           <span className="order-card-id">{o.id}</span>
           <div className="order-card-chips">
             {expiringSoon ? (
-              <span className={`chip ${b.tone || 'warning'}`}>{x?.past ? 'Past due' : 'Expiring'}</span>
+              <span className={`chip ${chip.tone}`}>{chip.text}</span>
             ) : (
               <span className={`chip ${statusLower}`}>{cap(statusLower)}</span>
             )}

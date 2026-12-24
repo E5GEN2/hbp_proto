@@ -11,6 +11,7 @@ import { fullySoldOutDurations } from '@/lib/plan-availability';
 import { purchaseUnitPrice } from '@/lib/renewal';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
+import { IN_FLIGHT_INCLUDE, paymentConfirming } from '@/lib/renewal-charge';
 import { expiryInfo, expiryLabel, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 
@@ -45,7 +46,7 @@ export default async function ClientDashboard() {
       // grace). The tab used to leave the past-due ones out; now both count them.
       where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(nowMs + EXPIRING_WINDOW_MS) } },
       orderBy: { expiresAt: 'asc' },
-      include: { plan: true },
+      include: { plan: true, payments: IN_FLIGHT_INCLUDE },
     }),
     prisma.assignment.count({ where: { order: { clientId: userId, status: { not: 'SUSPENDED' } }, releasedAt: null } }),
     prisma.payment.findMany({ where: { clientId: userId, status: 'REFUNDED' }, orderBy: { createdAt: 'desc' }, take: 10 }),
@@ -180,7 +181,7 @@ export default async function ClientDashboard() {
                         <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
                           <span className={`widget-dot ${tone}`} />
                           <span className="widget-label">{planDisplayName(o.plan.durationDays)} · {o.region}</span>
-                          <span className="widget-meta">{expiryLabel(o.status, x)}</span>
+                          <span className="widget-meta">{expiryLabel(o.status, x, paymentConfirming(o.payments))}</span>
                         </Link>
                       );
                     })}

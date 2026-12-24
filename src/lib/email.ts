@@ -41,6 +41,10 @@ export async function sendEmail(input: { to: string; subject: string; html: stri
         html: input.html,
         ...(input.text ? { text: input.text } : {}),
       }),
+      // A hung provider must not hold the calling request open (a bulk admin
+      // action awaits one send per affected client). A timeout lands in the
+      // catch below like any other send failure.
+      signal: AbortSignal.timeout(10_000),
     });
     if (!r.ok) {
       const body = await r.text().catch(() => '');

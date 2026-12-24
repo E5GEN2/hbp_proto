@@ -24,6 +24,7 @@ export const returnProxyToPoolAction = unwrapAction(S.returnProxyToPoolAction);
 export const replaceProxyAction = unwrapAction(S.replaceProxyAction);
 export const markProxyHealthyAction = unwrapAction(S.markProxyHealthyAction);
 export const setProxyMaintenanceAction = unwrapAction(S.setProxyMaintenanceAction);
+export const bulkProxyAction = unwrapAction(S.bulkProxyAction);
 export const togglePlanActiveAction = unwrapAction(S.togglePlanActiveAction);
 export const createPlanAction = unwrapAction(S.createPlanAction);
 export const updatePlanAction = unwrapAction(S.updatePlanAction);

@@ -12,7 +12,7 @@ import { CompletePaymentActions } from './CompletePaymentActions';
 import { SoldOutModal } from '@/components/client/SoldOutModal';
 import { signalStructural } from '@/lib/nav-history';
 
-type PlanSummary = { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number };
+type PlanSummary = { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number; autoRenewDefault: boolean };
 
 const WALLET = 'TRX9aB7eFmZxXk4mPzRq8nGdLcVtJwS6Hb';
 const WALLET_SHORT = WALLET.slice(0, 8) + '…' + WALLET.slice(-6);
@@ -28,7 +28,9 @@ export function CheckoutFlow({
 }: {
   duration: number;
   qty: number;
-  autoExtend: boolean;
+  /** The client's own choice (from the URL, or the stored value of the order
+      being renewed); null = not chosen yet, the plan's default applies. */
+  autoExtend: boolean | null;
   location: string;
   step: 'details' | 'payment' | 'processing' | 'failed';
   balance: number;
@@ -53,8 +55,11 @@ export function CheckoutFlow({
   const toast = useToast();
   const [step, setStep] = useState(stepInit);
   const [qty, setQty] = useState(Math.max(1, qtyInit));
-  const [autoExtend, setAutoExtend] = useState(autoExtendInit);
   const [location, setLocation] = useState(locationInit);
+  // Auto-renew: until the client touches the switch it follows the selected
+  // plan's "Auto-renew default" (audit PUR-02), also when the location — and
+  // with it the plan — changes. Once touched, the choice is the client's.
+  const [autoExtendChoice, setAutoExtendChoice] = useState<boolean | null>(autoExtendInit);
   const [paymentMethod, setPaymentMethod] = useState<'crypto' | 'balance' | 'card'>('balance');
   const [orderId, setOrderId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -79,6 +84,10 @@ export function CheckoutFlow({
   const directCrypto = (coinList.coins?.length ?? 0) > 0;
 
   const plan = useMemo(() => plans.find(p => p.region === location) ?? plans[0], [plans, location]);
+  const autoExtend = autoExtendChoice ?? plan.autoRenewDefault;
+  // In the URL only when it is a choice: a mirrored default would come back
+  // as "the client chose this" after a reload or a deposit round-trip.
+  const autoExtendParam = autoExtendChoice === null ? '' : `&autoExtend=${autoExtendChoice ? '1' : '0'}`;
   const total = renewOf && renewalDiscount ? renewalDiscount.total : plan.price * qty;
   const balanceOk = balance >= total;
   // Flat crypto floor ($10): NOWPayments' real create minimum is ~$7–9 and its
@@ -92,7 +101,7 @@ export function CheckoutFlow({
   // on return. page.tsx already reads all of these back from searchParams.
   const returnTo = renewOf
     ? `/checkout?renewOf=${renewOf}&step=payment`
-    : `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}&autoExtend=${autoExtend ? '1' : '0'}&step=payment`;
+    : `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}${autoExtendParam}&step=payment`;
   const depositLink = `/checkout?kind=deposit&returnTo=${encodeURIComponent(returnTo)}`;
 
   // Mirror the live cart into the URL (non-renewal) so window.location always
@@ -105,9 +114,9 @@ export function CheckoutFlow({
   useEffect(() => {
     if (renewOf) return;
     const urlStep = step === 'details' ? 'details' : 'payment';
-    const url = `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}&autoExtend=${autoExtend ? '1' : '0'}&step=${urlStep}`;
+    const url = `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}${autoExtendParam}&step=${urlStep}`;
     window.history.replaceState(window.history.state, '', url);
-  }, [renewOf, duration, qty, location, autoExtend, step]);
+  }, [renewOf, duration, qty, location, autoExtendParam, step]);
 
   // Addressable confirmation URL (trace find #3/#8): instant + settled crypto
   // land here instead of transient wizard state, so reload/Back shows the
@@ -317,7 +326,7 @@ export function CheckoutFlow({
                 {!renewOf && (
                   <div className="panel-footer">
                     <span className="toggle-row-title" style={{ flex: 1 }}>Auto-extend this order when it expires</span>
-                    <span className={`toggle ${autoExtend ? 'on' : ''}`} onClick={() => setAutoExtend(v => !v)} style={{ cursor: 'pointer' }} role="switch" aria-checked={autoExtend} />
+                    <span className={`toggle ${autoExtend ? 'on' : ''}`} onClick={() => setAutoExtendChoice(!autoExtend)} style={{ cursor: 'pointer' }} role="switch" aria-checked={autoExtend} />
                   </div>
                 )}
               </div>

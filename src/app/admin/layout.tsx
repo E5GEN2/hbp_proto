@@ -39,6 +39,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     available: Math.max(0, p.availableQuota - (allocByPlan.get(p.id) ?? 0)),
     autoProvision: p.autoProvision,
     renewalDiscountPct: p.renewalDiscountPct,
+    autoRenewDefault: p.autoRenewDefault,
   }));
 
   const me = { name: session.user.name ?? '—', email: session.user.email ?? '', role: session.user.role };

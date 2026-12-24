@@ -9,7 +9,7 @@ import { money } from '@/lib/money';
 import { renewalUnitPrice, effectiveRenewalPct, purchaseUnitPrice } from '@/lib/renewal';
 
 type ClientOpt = { id: string; name: string; email: string; balance: number; clientDiscountPct: number | null };
-type PlanOpt = { id: string; name: string; price: number; durationDays: number; carrier: string; region: string; available: number; autoProvision: boolean; renewalDiscountPct: number | null };
+type PlanOpt = { id: string; name: string; price: number; durationDays: number; carrier: string; region: string; available: number; autoProvision: boolean; renewalDiscountPct: number | null; autoRenewDefault: boolean };
 
 // Mirror of the server's cent-rounding (roundCents in lib/balance.ts) so the
 // button/summary totals match what createOrderByAdmin will actually persist.
@@ -64,7 +64,9 @@ export function NewOrderModal({
   const plan = plans.find(p => p.id === planId);
   const selClient = clients.find(c => c.id === clientId);
   const isComp = paymentMethod === 'comp';
-  const autoRenew = autoRenewChoice ?? !isComp;
+  // Paid methods follow the plan's "Auto-renew default" (audit PUR-02: this
+  // was a flat ON, so the plan setting had no reader); comp stays OFF.
+  const autoRenew = autoRenewChoice ?? (isComp ? false : (plan?.autoRenewDefault ?? true));
   const isInstant = isComp;
   const subtotal = plan ? round2(plan.price * qty) : 0;
   // Mirrors newOrderMoney: % applies per unit; $ comes off the TOTAL. The

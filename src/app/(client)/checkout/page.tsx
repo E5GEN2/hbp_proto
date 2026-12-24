@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { autoExtendChoiceFromUrl } from '@/lib/checkout-policy';
 import { planDisplayName } from '@/lib/catalog';
 import { notFound, redirect } from 'next/navigation';
 import { getServerSession } from 'next-auth';
@@ -513,11 +514,14 @@ export default async function CheckoutPage(
   const duration = renewalOrder ? renewalOrder.plan.durationDays : parseInt(searchParams.duration ?? '30', 10);
   const presetQty = renewalOrder ? renewalOrder.qty : parseInt(searchParams.qty ?? '1', 10);
   const presetLocation = renewalOrder ? renewalOrder.region : searchParams.location;
-  const presetAutoExtend = renewalOrder ? renewalOrder.autoRenew : searchParams.autoExtend !== '0';
+  // New order: an explicit ?autoExtend= is the client's own choice; without
+  // it the plan's "Auto-renew default" applies (audit PUR-02 — the switch was
+  // always pre-set ON, so that plan setting had no effect on checkout).
+  const urlAutoExtend = renewalOrder ? null : autoExtendChoiceFromUrl(searchParams.autoExtend);
 
   // NB: plan.description is deliberately NOT surfaced here — it's an internal
   // admin-notes field and must never reach the client bundle.
-  let planSummaries: { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number }[];
+  let planSummaries: { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number; autoRenewDefault: boolean }[];
   if (renewalOrder) {
     // Single "plan" = the original order's terms; the seats are already held.
     // Price carries the plan's renewal discount (audit B-6) — the same helper
@@ -531,6 +535,7 @@ export default async function CheckoutPage(
       price: renewalPricing(p, renewalOrder, me).unit,
       autoProvision: p.autoProvision,
       available: renewalOrder.qty,
+      autoRenewDefault: renewalOrder.autoRenew,
     }];
   } else {
     const [allPlans, liveRegionItems] = await Promise.all([
@@ -579,6 +584,7 @@ export default async function CheckoutPage(
       price: purchaseUnitPrice(Number(p.price), me.clientDiscountPct),
       autoProvision: p.autoProvision,
       available: Math.max(0, p.availableQuota - (allocationByPlan.get(p.id) ?? 0)),
+      autoRenewDefault: p.autoRenewDefault,
     }));
     // Sold-out locations sink to the bottom of the Location list (owner) — a
     // stable sort keeps the price order within each group, and makes the
@@ -633,7 +639,7 @@ export default async function CheckoutPage(
         <CheckoutFlow
           duration={duration}
           qty={presetQty}
-          autoExtend={presetAutoExtend}
+          autoExtend={renewalOrder ? renewalOrder.autoRenew : urlAutoExtend}
           location={presetLocation ?? planSummaries[0].region}
           /* Only 'details'/'payment' are valid ENTRY steps; processing/failed
              are internal. Sanitize so a crafted ?step= can't render a blank body. */

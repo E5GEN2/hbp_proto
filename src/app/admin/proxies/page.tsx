@@ -1,13 +1,13 @@
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { FilterBar } from '@/components/admin/FilterBar';
 import { Pagination } from '@/components/admin/Pagination';
 import { ProxiesBulkTable } from '@/components/admin/ProxiesBulkTable';
+import { PROXY_PAGE_SIZES, proxyPageSize } from '@/lib/proxy-bulk';
 
-const PER_PAGE = 12;
 
 export default async function AdminProxiesPage(props: { searchParams: Promise<Record<string, string | undefined>> }) {
   const searchParams = await props.searchParams;
@@ -16,7 +16,10 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
   const carrier = searchParams.carrier ?? '';
   const region = searchParams.region ?? '';
   const pool = searchParams.pool ?? '';
-  const page = Math.max(1, parseInt(searchParams.page ?? '1', 10));
+  const page = Math.max(1, parseInt(searchParams.page ?? '1', 10) || 1);
+  // Rows per page: 12 (canon) / 50 / 100 — a bulk action works on the rows of
+  // one page, so a larger page is what makes it useful on a big pool.
+  const PER_PAGE = proxyPageSize(searchParams.per);
 
   // ?client=USR-… narrows the page to one client's proxies: the default view
   // is what currently serves them; the History tab is what used to.
@@ -100,6 +103,15 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(searchParams)) if (v) sp.set(k, v);
 
+  // A page past the end (a bulk action emptied the last page, or an old link)
+  // goes to the last page that exists instead of an empty table with no way back.
+  const lastPage = Math.max(1, Math.ceil(total / PER_PAGE));
+  if (page > lastPage) {
+    const r = new URLSearchParams(sp);
+    if (lastPage > 1) r.set('page', String(lastPage)); else r.delete('page');
+    redirect(`/admin/proxies${r.toString() ? `?${r.toString()}` : ''}`);
+  }
+
   function tabLink(params: Record<string, string | null>, label: string, count: number, active: boolean, emphasis = false) {
     const tsp = new URLSearchParams(sp);
     tsp.delete('status'); tsp.delete('health'); tsp.delete('history'); tsp.delete('page');
@@ -160,6 +172,17 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
           })} />
 
           <Pagination total={total} page={page} perPage={PER_PAGE} basePath="/admin/proxies" search={sp} />
+          {total > PROXY_PAGE_SIZES[0] && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, padding: '8px 20px 12px', fontSize: 12, color: 'var(--muted)' }}>
+              <span>Rows per page</span>
+              {PROXY_PAGE_SIZES.map(sz => {
+                const psp = new URLSearchParams(sp);
+                psp.delete('page');
+                if (sz === PROXY_PAGE_SIZES[0]) psp.delete('per'); else psp.set('per', String(sz));
+                return <Link key={sz} href={`/admin/proxies?${psp.toString()}`} className={`page-btn ${PER_PAGE === sz ? 'active' : ''}`}>{sz}</Link>;
+              })}
+            </div>
+          )}
         </div>
       </main>
     </>

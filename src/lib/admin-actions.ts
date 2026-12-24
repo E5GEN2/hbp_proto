@@ -1,6 +1,7 @@
 'use server';
 
 import { guarded } from './action-guard';
+import { checkProxyBulkInput, type ProxyBulkResult } from './proxy-bulk';
 
 import { revalidatePath } from 'next/cache';
 import { getServerSession } from 'next-auth';
@@ -278,6 +279,36 @@ export const updateProxyCredentialsAction = guarded(async function updateProxyCr
   const r = await T.updateProxyCredentials({ proxyId, password: input.password, rotationUrl: input.rotationUrl, actor });
   bust();
   return r;
+});
+
+// One bulk action on the Proxies list. Each proxy goes through the same
+// single-proxy transition as its page button, in its own transaction: a row
+// that is refused is reported with its message and does not stop the others.
+export const bulkProxyAction = guarded(async function bulkProxyAction(kindIn: string, idsIn: string[], reasonIn?: string): Promise<ProxyBulkResult> {
+  const actor = await getAdminActor();
+  const { kind, ids, reason } = checkProxyBulkInput(kindIn, idsIn, reasonIn);
+  const run = (proxyId: string): Promise<unknown> => {
+    switch (kind) {
+      case 'returnToPool': return T.returnProxyToPool({ proxyId, actor });
+      case 'markHealthy': return T.markProxyHealthy({ proxyId, actor });
+      case 'maintenanceOn': return T.setProxyMaintenance({ proxyId, on: true, actor });
+      case 'maintenanceOff': return T.setProxyMaintenance({ proxyId, on: false, actor });
+      case 'release': return T.releaseProxy({ proxyId, actor });
+      case 'markFaulty': return T.markProxyFaulty({ proxyId, actor, reason, autoReplace: false });
+      case 'delete': return T.deleteProxy({ proxyId, reason, actor });
+    }
+  };
+  const result: ProxyBulkResult = { ok: [], failed: [] };
+  for (const id of ids) {
+    try { await run(id); result.ok.push(id); }
+    catch (e) {
+      console.error(`[bulkProxy:${kind}] ${id}`, e);
+      const code = (e as { code?: string })?.code;
+      result.failed.push({ id, error: code === 'P2034' ? 'Another change landed at the same time — try again' : ((e as Error)?.message || 'Failed').slice(0, 300) });
+    }
+  }
+  if (result.ok.length) bust();
+  return result;
 });
 
 export const deleteProxyAction = guarded(async function deleteProxyAction(proxyId: string, reason: string) {

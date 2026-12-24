@@ -1661,22 +1661,33 @@ export async function markProxyHealthy({ proxyId, actor }: { proxyId: string; ac
     if (proxy.status !== 'FAULTY') throw new Error(`Only FAULTY proxies can be marked healthy (this one is ${proxy.status})`);
 
     const active = proxy.assignments[0];
-    // Order row first, proxy second — the lock order of cancel / assign /
-    // extend. Without it two heals on one order at the same moment each count
-    // the other proxy as still faulty (READ COMMITTED) and both write "1/2 —
-    // replacement pending" onto an order where everything serves again.
+    // Guarded write: the read above took no lock, so the proxy may have been
+    // released, replaced or healed by another admin since. Only a row that is
+    // still FAULTY is healed; the write also takes the proxy row lock.
+    const flipped = await tx.proxy.updateMany({
+      where: { id: proxyId, status: 'FAULTY' },
+      data: { status: active ? 'ASSIGNED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
+    });
+    if (flipped.count === 0) throw new Error('This proxy just changed — reload to see its current state.');
     let exc: string | null = null;
     let excInfo: string | null = null;
     let orderStatus = '';
     if (active) {
+      // Proxy first, order second — the sequence this function always had and
+      // the one mark-faulty / release / replace / cancel use. The order lock
+      // makes the recount below serial: without it two heals on one order at
+      // the same moment each count the other proxy as still faulty (READ
+      // COMMITTED) and both write "1/2 — replacement pending" onto an order
+      // where everything serves again.
       await tx.$queryRaw`SELECT id FROM orders WHERE id = ${active.orderId} FOR UPDATE`;
+      // The assignment read above may have been closed meanwhile (order ended
+      // or cancelled, proxy replaced): the proxy would be left ASSIGNED to an
+      // order it no longer serves. Roll back instead.
+      const still = await tx.assignment.count({ where: { id: active.id, releasedAt: null } });
+      if (still === 0) throw new Error('This proxy just changed — reload to see its current state.');
       const fresh = await tx.order.findUnique({ where: { id: active.orderId }, select: { status: true, exception: true, excInfo: true } });
       exc = fresh?.exception ?? null; excInfo = fresh?.excInfo ?? null; orderStatus = fresh?.status ?? '';
     }
-    await tx.proxy.update({
-      where: { id: proxyId },
-      data: { status: active ? 'ASSIGNED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
-    });
     if (active) {
       // Recount instead of clearing (audit OPS-02). The exception was set to
       // null here whenever it was REPLACEMENT_PENDING: with a second faulty

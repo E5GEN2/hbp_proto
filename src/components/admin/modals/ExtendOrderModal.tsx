@@ -76,7 +76,12 @@ export function ExtendOrderModal({
         else toast('Order renewed — waiting for proxies', 'The term starts when the proxies are assigned.', 'success');
         onClose();
         router.refresh();
-      } catch (e: any) { setErr(e?.message ?? 'Failed'); }
+      } catch (e: any) {
+        setErr(e?.message ?? 'Failed');
+        // The page may be older than the order (it expired or lost its proxies
+        // meanwhile): reload the row so the dialog describes the real state.
+        router.refresh();
+      }
     });
   }
 

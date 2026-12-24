@@ -21,7 +21,7 @@ eq('active, no proxies → plain extension', extendStartsFreshTerm('ACTIVE', 0),
 // ── Extend: the date ──
 eq('active, 10 days left, +7 → from the current expiry', iso(extendedExpiry({ status: 'ACTIVE', expiresAt: at(10), liveAssignments: 2 }, 7, now)), iso(at(17)));
 eq('grace (expired 2 days ago), +7 → anchored on the old expiry, not on now', iso(extendedExpiry({ status: 'ACTIVE', expiresAt: at(-2), liveAssignments: 2 }, 7, now)), iso(at(5)));
-eq('the old preview rule would have shown 2 days more', iso(new Date(Math.max(at(-2).getTime(), now.getTime()) + 7 * DAY)), iso(at(7)));
+eq('…and not on max(expiry, now), the old preview rule', extendedExpiry({ status: 'ACTIVE', expiresAt: at(-2), liveAssignments: 2 }, 7, now).getTime() === at(7).getTime(), false);
 eq('grace longer than the grant (expired 9 days ago), +7 → from now', iso(extendedExpiry({ status: 'ACTIVE', expiresAt: at(-9), liveAssignments: 1 }, 7, now)), iso(at(7)));
 eq('expired 3 days ago, no proxies, +7 → 7 days from now (not the plan term)', iso(extendedExpiry({ status: 'EXPIRED', expiresAt: at(-3), liveAssignments: 0 }, 7, now)), iso(at(7)));
 eq('expired 3 days ago, no proxies, +30 → 30 days from now', iso(extendedExpiry({ status: 'EXPIRED', expiresAt: at(-3), liveAssignments: 0 }, 30, now)), iso(at(30)));
@@ -32,11 +32,10 @@ for (const d of [1, 7, 30, 90, 365]) {
   for (const off of [-400, -31, -8, -1, 0, 1, 50]) {
     for (const st of ['ACTIVE', 'EXPIRED']) for (const live of [0, 3]) {
       const e = extendedExpiry({ status: st, expiresAt: at(off), liveAssignments: live }, d, now);
-      if (e.getTime() <= now.getTime()) eq(`never lands in the past (${st} live=${live} off=${off} +${d})`, iso(e), '> now');
+      eq(`never lands in the past (${st} live=${live} off=${off} +${d})`, e.getTime() > now.getTime(), true);
     }
   }
 }
-pass++; // the loop above only reports failures
 
 // ── Extend: offered periods ──
 eq('30-day plan', extendPeriodOptions(30), [7, 30, 90]);

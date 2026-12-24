@@ -8,6 +8,9 @@ import { clientIp, hitRateLimit } from '@/lib/rate-limit';
 import { passwordPolicyError } from '@/lib/password-policy';
 import { issueVerification } from '@/lib/email-verification';
 import { safeReturn } from '@/lib/safe-return';
+import { sendAdminTelegram, adminBurstAlert } from '@/lib/telegram';
+import { appUrl } from '@/lib/app-url';
+import { BURST_WINDOW_MS, BurstMeter, SIGNUP_BURST_ALERT, isUndeliverableEmail } from '@/lib/abuse-guard';
 
 const Schema = z.object({
   name: z.string().min(2).max(80),
@@ -21,6 +24,24 @@ const ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const SIGNUP_LIMIT = 3; // accounts per IP per hour
 const SIGNUP_GLOBAL_LIMIT = 30; // accounts per hour site-wide — backstop if per-IP keying fails
 const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
+// Site-wide burst cap (probe of 2026-12-13: 10 accounts in 17 seconds, each
+// from a different IP — the per-IP limits never fired and the hourly backstop
+// was not reached). Normal traffic is 0–3 sign-ups a day.
+const SIGNUP_BURST_LIMIT = 8; // accounts per 10 minutes site-wide
+const SIGNUP_BURST_WINDOW_MS = 10 * 60 * 1000;
+
+// Ops signals: a burst of new accounts, and the moment a site-wide cap starts
+// refusing sign-ups (real visitors are refused too while it is full).
+const signups = new BurstMeter(SIGNUP_BURST_ALERT, BURST_WINDOW_MS);
+const capped = new BurstMeter(1, BURST_WINDOW_MS);
+
+function alertOps(meter: BurstMeter, kind: 'signup' | 'signup_capped') {
+  const now = Date.now();
+  if (!meter.hit(now)) return;
+  void sendAdminTelegram(adminBurstAlert({
+    kind, count: meter.count, minutes: BURST_WINDOW_MS / 60_000, adminUrl: appUrl('/admin/logs?type=auth'),
+  })).then(ok => { if (!ok) meter.undelivered(now); }).catch(() => {});
+}
 
 function tooMany(retryAfterSec: number) {
   return NextResponse.json(
@@ -40,6 +61,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: parse.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 });
   }
   const { name, email, password } = parse.data;
+  // example.com, *.test and the like have no mailbox: the verification code
+  // could never arrive, so the account could never be used.
+  if (isUndeliverableEmail(email)) {
+    return NextResponse.json({ error: 'Please use a real email address — we send the verification code to it.' }, { status: 400 });
+  }
   const returnPath = safeReturn(parse.data.return);
 
   // Owner item 1: 8+ chars, an uppercase letter, a digit — one shared policy
@@ -56,8 +82,12 @@ export async function POST(req: Request) {
   // consumes attempt slots only, not signup slots.
   const signupWait = hitRateLimit(`register:new:${ip}`, SIGNUP_LIMIT, SIGNUP_WINDOW_MS);
   if (signupWait) return tooMany(signupWait);
-  const globalWait = hitRateLimit('register:new:global', SIGNUP_GLOBAL_LIMIT, SIGNUP_WINDOW_MS);
-  if (globalWait) return tooMany(globalWait);
+  const globalWait = hitRateLimit('register:new:burst', SIGNUP_BURST_LIMIT, SIGNUP_BURST_WINDOW_MS)
+    || hitRateLimit('register:new:global', SIGNUP_GLOBAL_LIMIT, SIGNUP_WINDOW_MS);
+  if (globalWait) {
+    alertOps(capped, 'signup_capped');
+    return tooMany(globalWait);
+  }
 
   const id = await nextUserId();
   const passwordHash = await bcrypt.hash(password, 10);
@@ -96,6 +126,7 @@ export async function POST(req: Request) {
       },
     })
     .catch(() => {});
+  alertOps(signups, 'signup');
   let sent = true;
   if (requireVerification) {
     // The welcome email moves to AFTER verification (confirm route) — the

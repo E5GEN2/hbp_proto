@@ -15,6 +15,7 @@ import { targetBucket } from './order-signals';
 import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
 import { heldPastGrace } from './renewal-charge';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
+import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
 
 /**
  * The system's only time-driven job (audit B-1). Idempotent — safe to run at any
@@ -85,6 +86,7 @@ export type SweepResult = {
   backfilled: number;
   reconciled: number;
   dutiesCleared: number;
+  purgedAccounts: number;
   // Steps / rows that threw in this run (LC-05). They were skipped, the rest
   // of the run completed; the next run retries them.
   errors: number;
@@ -112,7 +114,7 @@ let lastErrorAlert: { signature: string; at: number } | null = null;
 
 export async function runSweep(): Promise<SweepResult> {
   const ranAt = new Date().toISOString();
-  if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, errors: 0, skipped: true };
+  if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, purgedAccounts: 0, errors: 0, skipped: true };
   running = true;
   const telegramOutbox: { chatId: string | null; text: string }[] = [];
   const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
@@ -129,7 +131,7 @@ export async function runSweep(): Promise<SweepResult> {
   try {
     const now = Date.now();
     let expired = 0, released = 0, reminders = 0, bucketUpdates = 0, timedOutPayments = 0, cancelledOrders = 0;
-    let autoRenewed = 0, autoRenewFailed = 0, backfilled = 0, reconciled = 0, dutiesCleared = 0;
+    let autoRenewed = 0, autoRenewFailed = 0, backfilled = 0, reconciled = 0, dutiesCleared = 0, purgedAccounts = 0;
 
     // Per-tier grace hours, read once per sweep (client override applied
     // per-order below). Grace is a client attribute now (lib/grace.ts).
@@ -695,8 +697,38 @@ export async function runSweep(): Promise<SweepResult> {
     await prisma.notification.deleteMany({ where: { createdAt: { lt: new Date(now - 7 * 86_400_000) } } });
     });
 
+    // ── 6. Remove accounts whose email was never confirmed ─────────────────
+    //   Such an account cannot open the portal, order or pay; it only fills
+    //   the Clients list (probe of 2026-12-13 left 19 of them). The filter is
+    //   repeated inside the DELETE, so an account that confirms its email or
+    //   gains a row between the read and the delete is left alone — and the
+    //   RESTRICT foreign keys on orders, payments, invoices and the ledger
+    //   would refuse the delete anyway. AUTH log rows stay (actor set NULL).
+    await guard('6 purge unverified accounts', null, async () => {
+      const stale = {
+        role: 'CLIENT' as const, emailVerifiedAt: null, balance: 0,
+        createdAt: { lt: new Date(now - UNVERIFIED_ACCOUNT_TTL_DAYS * 86_400_000) },
+        orders: { none: {} }, payments: { none: {} }, invoices: { none: {} }, balanceLedger: { none: {} },
+        tickets: { none: {} }, ticketReplies: { none: {} }, entityNotes: { none: {} }, proxyWhitelistEntries: { none: {} },
+      };
+      const rows = await prisma.user.findMany({ where: stale, select: { id: true }, orderBy: { createdAt: 'asc' }, take: UNVERIFIED_PURGE_BATCH });
+      if (!rows.length) return;
+      const gone: string[] = [];
+      // Row by row under its own guard: one refused delete must not stop the
+      // rest, nor lose the log row for the accounts already removed.
+      for (const { id } of rows) {
+        await guard('6 purge unverified accounts', id, async () => {
+          const res = await prisma.user.deleteMany({ where: { ...stale, id } });
+          if (res.count) gone.push(id);
+        });
+      }
+      if (!gone.length) return;
+      purgedAccounts = gone.length;
+      await prisma.log.create({ data: { actorId: null, action: 'CLIENT.DELETE', objectType: 'CLIENT', objectId: null, detail: purgeDetail(gone) } });
+    });
+
     return {
-      ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared,
+      ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts,
       errors: errors.length, ...(errors.length ? { errorDetail: errors.slice(0, 20) } : {}),
     };
   } catch (err) {
@@ -735,7 +767,7 @@ export function startSweepLoop() {
   const tick = () => {
     runSweep()
       .then(r => {
-        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.errors) {
+        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.purgedAccounts || r.errors) {
           console.log('[sweep]', JSON.stringify(r));
         }
       })

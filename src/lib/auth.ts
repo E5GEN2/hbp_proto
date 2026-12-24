@@ -2,16 +2,22 @@ import type { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { prisma } from './prisma';
-import { peekRateLimit, recordHit, clearRateLimit } from './rate-limit';
+import { peekRateLimit, recordHit, clearRateLimit, hitRateLimit } from './rate-limit';
 import { AUTH_LOGIN, AUTH_LOGIN_FAILED, loginDetail, loginFailedDetail, loginUa } from './auth-audit';
-import { sendAdminTelegram, adminSignInAlert } from './telegram';
+import { sendAdminTelegram, adminSignInAlert, adminLoginThrottleAlert, adminBurstAlert } from './telegram';
+import {
+  AUTH_LOGIN_THROTTLED, BURST_WINDOW_MS, BurstMeter, KNOWN_IP_MS, LOGIN_ACCT_DAY_MAX, LOGIN_ACCT_DAY_MS,
+  LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS, LOGIN_FAILED_BURST_ALERT, RESET_DETAIL_PREFIX, knownIpPrefix,
+  throttleMessage, throttleWhy, throttledDetail, type AccountThrottle,
+} from './abuse-guard';
 import { appUrl } from './app-url';
 import type { UserRole } from '@/generated/prisma/enums';
 
-// Login throttle (brute-force / credential-stuffing), by SOURCE IP only.
-// Deliberately NOT by account: hard per-email lockout lets anyone lock a known
-// email (incl. admin) out of a correct password — an unauth DoS (NIST 800-63B
-// advises against it). Per-IP is safe here because AUTH.REGISTER logs confirm
+// Login throttle (brute-force / credential-stuffing), tier 1: by SOURCE IP.
+// A hard per-email lockout would let anyone lock a known email (incl. admin)
+// out of a correct password — an unauth DoS (NIST 800-63B advises against
+// it) — so the per-account tier below exempts addresses the account has used
+// before. Per-IP is safe here because AUTH.REGISTER logs confirm
 // the edge writes the REAL client IP as the first x-forwarded-for entry (so no
 // "all clients collapse into one bucket" outage), and:
 //   • counts FAILURES only — a correct password never spends the budget;
@@ -21,6 +27,74 @@ import type { UserRole } from '@/generated/prisma/enums';
 //     block a real credential.
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_IP_MAX = 10;
+
+// Tier 2: by ACCOUNT, for addresses the account has never signed in from
+// (rules and numbers in abuse-guard.ts). A source that changes IP on every
+// request passes tier 1 untouched — the 2026-12-13 probe sent 40+ wrong
+// passwords that way — and this is what stops it.
+async function isKnownIp(userId: string, ip: string): Promise<boolean> {
+  const prefix = knownIpPrefix(ip);
+  if (!prefix) return false;
+  const hit = await prisma.log.findFirst({
+    where: {
+      objectType: 'AUTH', objectId: userId, at: { gte: new Date(Date.now() - KNOWN_IP_MS) },
+      OR: [
+        { action: AUTH_LOGIN, detail: { startsWith: `Signed in from ${prefix}` } },
+        // Finishing a password reset proves the mailbox, so that address may
+        // sign in at once — the way out for an owner on a new network while
+        // somebody else is hammering the account.
+        { action: 'AUTH.PASSWORD_RESET', detail: { startsWith: `${RESET_DETAIL_PREFIX} from ${prefix}` } },
+      ],
+    },
+    select: { id: true },
+  });
+  return !!hit;
+}
+
+async function wrongPasswords24h(userId: string): Promise<number> {
+  const since = new Date(Date.now() - LOGIN_ACCT_DAY_MS);
+  const count = (from: Date) => prisma.log.count({
+    where: { objectType: 'AUTH', objectId: userId, action: AUTH_LOGIN_FAILED, at: { gte: from }, detail: { contains: 'wrong password' } },
+  });
+  const n = await count(since);
+  if (n < LOGIN_ACCT_DAY_MAX) return n;
+  // A new password makes the earlier guesses irrelevant: count from there.
+  const changed = await prisma.log.findFirst({
+    where: { objectType: 'AUTH', objectId: userId, action: { in: ['AUTH.PASSWORD_RESET', 'AUTH.PASSWORD_CHANGE'] }, at: { gte: since } },
+    orderBy: { at: 'desc' }, select: { at: true },
+  });
+  return changed ? count(changed.at) : n;
+}
+
+/** null = let the attempt through to the password check. */
+async function accountThrottle(userId: string, ip: string): Promise<AccountThrottle | null> {
+  // Recorded BEFORE any await, so parallel requests cannot all slip under it.
+  const burst = hitRateLimit(`login:acct:${userId}`, LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS) > 0;
+  try {
+    const tier: AccountThrottle | null = burst ? 'burst' : (await wrongPasswords24h(userId)) >= LOGIN_ACCT_DAY_MAX ? 'daily' : null;
+    if (!tier) return null;
+    return (await isKnownIp(userId, ip)) ? null : tier;
+  } catch (e) {
+    // The log table is unreachable: keep the in-memory tier (it needs no DB),
+    // skip the 24 h tier. A DB fault must not open the burst limit.
+    console.warn('[auth] account throttle lookup failed', e);
+    return burst ? 'burst' : null;
+  }
+}
+
+// One log row + one ops message per account per hour, however long the
+// guessing runs — refused attempts are otherwise not written anywhere, so a
+// flood cannot grow the log table.
+const throttleNotedAt = new Map<string, number>();
+const failedLogins = new BurstMeter(LOGIN_FAILED_BURST_ALERT, BURST_WINDOW_MS);
+
+function noteFailedLogin() {
+  const now = Date.now();
+  if (!failedLogins.hit(now)) return;
+  void sendAdminTelegram(adminBurstAlert({
+    kind: 'login_failed', count: failedLogins.count, minutes: BURST_WINDOW_MS / 60_000, adminUrl: appUrl('/admin/logs?type=auth'),
+  })).then(ok => { if (!ok) failedLogins.undelivered(now); }).catch(() => {});
+}
 
 // authorize()'s req.headers is a plain object (not a Fetch Headers), so this
 // mirrors clientIp() from rate-limit.ts against that shape. First-hop x-f-f.
@@ -96,10 +170,31 @@ export const authOptions: NextAuthOptions = {
         }
 
         const user = await prisma.user.findUnique({ where: { email } });
-        const ok = user ? await bcrypt.compare(credentials.password, user.passwordHash) : false;
         const ua = loginUa(req);
+
+        // Per-account tier — before bcrypt, so a refused guess learns nothing
+        // about the password. It applies with or without a client IP: an
+        // address we cannot read is simply never "known".
+        const held = user ? await accountThrottle(user.id, ip) : null;
+        if (user && held) {
+          if (throttled) recordHit(ipKey, LOGIN_WINDOW_MS);
+          noteFailedLogin();
+          const now = Date.now();
+          if (now - (throttleNotedAt.get(user.id) ?? 0) >= 3_600_000) {
+            throttleNotedAt.set(user.id, now);
+            void audit(AUTH_LOGIN_THROTTLED, null, user.id, throttledDetail({ ip, tier: held, ua }));
+            void sendAdminTelegram(adminLoginThrottleAlert({
+              userId: user.id, name: user.name, role: user.role, ip,
+              why: throttleWhy(held), adminUrl: appUrl('/admin/logs?type=auth'),
+            })).catch(() => {});
+          }
+          throw new Error(throttleMessage());
+        }
+
+        const ok = user ? await bcrypt.compare(credentials.password, user.passwordHash) : false;
         if (!user || !ok) {
           if (throttled) recordHit(ipKey, LOGIN_WINDOW_MS); // count failures only
+          noteFailedLogin();
           // Audited — and bounded: over-cap attempts are rejected above before
           // they reach the DB, so a flood cannot grow this table past the cap.
           // Fire-and-forget (audit() never rejects): the row must not add a

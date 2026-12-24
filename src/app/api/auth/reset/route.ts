@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { passwordPolicyError } from '@/lib/password-policy';
 import { sendEmail, passwordChangedEmail } from '@/lib/email';
+import { clientIp } from '@/lib/rate-limit';
+import { resetDetail } from '@/lib/abuse-guard';
 
 const Schema = z.object({
   token: z.string().min(20).max(200),
@@ -44,7 +46,9 @@ export async function POST(req: Request) {
     prisma.log.create({
       data: {
         actorId: row.userId, action: 'AUTH.PASSWORD_RESET', objectType: 'AUTH', objectId: row.userId,
-        detail: 'Password reset via email link',
+        // The address is recorded so the account's sign-in limit treats it as
+        // known: whoever completed the reset may sign in from here at once.
+        detail: resetDetail(clientIp(req)),
       },
     }),
   ]);

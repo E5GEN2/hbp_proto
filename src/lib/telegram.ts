@@ -154,3 +154,42 @@ export function adminIpnMismatchAlert(o: {
     esc(o.adminUrl),
   ].join('\n');
 }
+
+/** An account hit its per-account sign-in limit: somebody is guessing its
+    password from addresses that never signed in to it. One ping per account
+    per hour; the durable copy is the AUTH.LOGIN_THROTTLED log row. */
+export function adminLoginThrottleAlert(o: {
+  userId: string;
+  name: string;
+  role: string;
+  ip: string;
+  why: string;             // 'more than 10 attempts in 15 minutes' | …
+  adminUrl: string;        // absolute link to /admin/logs?type=auth
+}) {
+  return [
+    `🛡 <b>Password guessing — ${esc(o.name)} (${esc(o.userId)})</b>`,
+    `Role: ${esc(o.role)} · last attempt from ${esc(o.ip)}`,
+    `${esc(o.why)}. Sign-in from new addresses is held for this account; addresses that signed in before still work.`,
+    esc(o.adminUrl),
+  ].join('\n');
+}
+
+/** Site-wide burst of sign-ups or failed sign-ins — the signal that was
+    missing on 2026-12-13, when 20 accounts were created in 16 minutes from
+    20 different addresses and no per-IP limit fired. */
+export function adminBurstAlert(o: {
+  kind: 'signup' | 'login_failed' | 'signup_capped';
+  count: number;
+  minutes: number;
+  adminUrl: string;        // absolute link to /admin/logs?type=auth
+}) {
+  const head = o.kind === 'signup'
+    ? `${o.count} new accounts in ${o.minutes} minutes`
+    : o.kind === 'login_failed'
+      ? `${o.count} failed sign-ins in ${o.minutes} minutes`
+      : `Sign-up limit reached — new registrations are refused`;
+  const tail = o.kind === 'signup_capped'
+    ? 'The site-wide sign-up limit is full. Real visitors see "Too many attempts" until it frees up.'
+    : 'Normal traffic is a few per day. Check the Auth log for one source or one target.';
+  return [`🚨 <b>${esc(head)}</b>`, tail, esc(o.adminUrl)].join('\n');
+}

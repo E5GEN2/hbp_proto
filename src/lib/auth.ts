@@ -2,14 +2,15 @@ import type { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { prisma } from './prisma';
-import { peekRateLimit, recordHit, clearRateLimit, hitRateLimit } from './rate-limit';
+import { hitRateLimit } from './rate-limit';
+import { reserveLoginAttempt, recordLoginFailure, releaseLoginAttempt, forgiveLoginFailures } from './login-throttle';
 import { AUTH_LOGIN, AUTH_LOGIN_FAILED, loginDetail, loginFailedDetail, loginUa } from './auth-audit';
 import { sendAdminTelegram, adminSignInAlert, adminLoginThrottleAlert, adminBurstAlert } from './telegram';
 import {
   AUTH_LOGIN_THROTTLED, BURST_WINDOW_MS, BurstMeter, KNOWN_IP_MS, LOGIN_ACCT_DAY_MAX, LOGIN_ACCT_DAY_MS,
   CHANGE_DETAIL_PREFIX, KNOWN_AFTER_CHANGE_MS,
   LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS, LOGIN_FAILED_BURST_ALERT, LOGIN_FAILED_HOUR_ALERT, RESET_DETAIL_PREFIX,
-  THROTTLE_ALERTS_PER_HOUR, knownIpPrefix, loginAccountKey, loginGhostKey, loginIpKey, normalizeIp,
+  THROTTLE_ALERTS_PER_HOUR, knownIpPrefix, loginAccountKey, loginGhostKey, normalizeIp,
   throttleMessage, throttleWhy, throttledDetail, type AccountThrottle,
 } from './abuse-guard';
 import { emailEnabled } from './email';
@@ -24,12 +25,12 @@ import type { UserRole } from '@/generated/prisma/enums';
 // the edge writes the REAL client IP as the first x-forwarded-for entry (so no
 // "all clients collapse into one bucket" outage), and:
 //   • counts FAILURES only — a correct password never spends the budget;
-//   • a successful login CLEARS the IP bucket — one legit user un-sticks a
-//     shared NAT for everyone behind it;
+//   • a successful login takes back the failures this IP made against THAT
+//     account, and no others (audit ACC-03, login-throttle.ts): mistyping
+//     your own password is forgiven, guessing at somebody else's is not;
 //   • an unknown IP is NOT throttled — the shared 'unknown' bucket must never
 //     block a real credential.
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_IP_MAX = 10;
+// Numbers: LOGIN_IP_MAX / LOGIN_IP_WINDOW_MS in abuse-guard.ts.
 
 // Tier 2: by ACCOUNT, for addresses the account has never signed in from
 // (rules and numbers in abuse-guard.ts). A source that changes IP on every
@@ -208,18 +209,22 @@ export const authOptions: NextAuthOptions = {
         const email = credentials.email.toLowerCase();
         const ip = loginIp(req);
         const throttled = ip !== 'unknown'; // only throttle when we have a real client IP
-        const ipKey = loginIpKey(ip);
 
         // Over the per-IP cap → reject before the DB read + bcrypt (cheap to
-        // shed a flood). This can only affect a single client IP (real, per the
-        // XFF logs), and a successful login from that IP clears the bucket, so a
-        // legitimate user is never stranded. Thrown message surfaces to the
-        // login page (res.error) so a throttled user knows to wait.
-        if (throttled && peekRateLimit(ipKey, LOGIN_IP_MAX, LOGIN_WINDOW_MS)) {
+        // shed a flood). The slot is taken here, before the first await, and
+        // given back below if the password turns out right — so a parallel
+        // burst cannot get more guesses checked than the cap. This can only
+        // affect a single client IP (real, per the XFF logs). Thrown message
+        // surfaces to the login page (res.error) so a throttled user knows to
+        // wait.
+        if (throttled && !reserveLoginAttempt(ip)) {
           throw new Error('Too many sign-in attempts. Please wait a few minutes and try again.');
         }
 
-        const user = await prisma.user.findUnique({ where: { email } });
+        // A fault that is not a verdict on the password (database down, pool
+        // exhausted) must not cost the address its budget: give the slot back.
+        const giveBack = <T,>(p: Promise<T>) => p.catch(e => { if (throttled) releaseLoginAttempt(ip); throw e; });
+        const user = await giveBack(prisma.user.findUnique({ where: { email } }));
         const ua = loginUa(req);
 
         // Per-account tier — before bcrypt, so a refused guess learns nothing
@@ -228,17 +233,17 @@ export const authOptions: NextAuthOptions = {
         const held = await accountThrottle(email, user?.id ?? null, ip);
         if (held) {
           // Counted for the IP like any failure. A password reset completed
-          // from this address clears the bucket (reset route), so the way out
-          // promised in the message is not blocked by it.
-          if (throttled) recordHit(ipKey, LOGIN_WINDOW_MS);
+          // from this address takes these back (reset route), so the way out
+          // promised in the message is not blocked by them.
+          if (throttled) recordLoginFailure(ip, user?.id ?? loginGhostKey(email));
           noteFailedLogin();
           if (user) noteThrottled(user, ip, ua, held);
           throw new Error(throttleMessage(held));
         }
 
-        const ok = user ? await bcrypt.compare(credentials.password, user.passwordHash) : false;
+        const ok = user ? await giveBack(bcrypt.compare(credentials.password, user.passwordHash)) : false;
         if (!user || !ok) {
-          if (throttled) recordHit(ipKey, LOGIN_WINDOW_MS); // count failures only
+          if (throttled) recordLoginFailure(ip, user?.id ?? loginGhostKey(email)); // count failures only
           noteFailedLogin();
           // Audited — and bounded: over-cap attempts are rejected above before
           // they reach the DB, so a flood cannot grow this table past the cap.
@@ -250,13 +255,14 @@ export const authOptions: NextAuthOptions = {
           return null;
         }
         // Correct password but blocked account: not a brute-force signal — deny
-        // without touching the throttle.
+        // and give the slot back.
         if (user.status === 'BLOCKED') {
+          if (throttled) releaseLoginAttempt(ip);
           void audit(AUTH_LOGIN_FAILED, null, user.id, loginFailedDetail({ ip, ua, reason: 'blocked', email }));
           return null;
         }
 
-        if (throttled) clearRateLimit(ipKey); // a valid login un-sticks this IP (incl. shared NAT)
+        if (throttled) { releaseLoginAttempt(ip); forgiveLoginFailures(ip, user.id); } // this account's own mistypes only (ACC-03)
         void audit(AUTH_LOGIN, user.id, user.id, loginDetail({ ip, ua, role: user.role }));
         if (isAdminRole(user.role)) {
           // Real-time copy for the owner (Railway incident 2026-10-21 follow-up):

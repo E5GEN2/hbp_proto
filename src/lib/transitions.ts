@@ -1945,8 +1945,10 @@ export async function adjustBalance({
   // the identical 2dp value or SUM(ledger) drifts from balance (review find).
   delta = delta >= 0 ? roundCents(delta) : -roundCents(-delta);
   const res = await prisma.$transaction(async tx => {
-    const u = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
-    if (!u) throw new Error('User not found');
+    // Clients only (audit ACC-01): a balance and ledger rows on an admin
+    // account mean nothing and nothing in the panel could show or undo them.
+    const u = await tx.user.findUnique({ where: { id: userId }, select: { id: true, role: true } });
+    if (!u || u.role !== 'CLIENT') throw new Error('Client not found');
     // Atomic (P1-1): the negative-result guard rides the debit UPDATE itself.
     let newBalance: number;
     if (delta >= 0) {
@@ -1985,8 +1987,14 @@ export async function blockClient({
   userId, actor, reason, suspendActiveOrders,
 }: { userId: string; actor: Actor; reason: string; suspendActiveOrders: boolean }) {
   return prisma.$transaction(async tx => {
+    // Clients only (audit ACC-01). This action took any user id, so any admin
+    // role could block another admin — or themselves — by calling it with an
+    // ADM- id: a blocked account is signed out at once, cannot sign in and
+    // cannot reset its password, and no page offers Unblock for an admin.
+    // Deactivating an admin is a different action with its own rules (Super
+    // Admin only, never yourself, never the last one) and does not exist yet.
     const u = await tx.user.findUnique({ where: { id: userId } });
-    if (!u) throw new Error('User not found');
+    if (!u || u.role !== 'CLIENT') throw new Error('Client not found');
     await tx.user.update({
       where: { id: userId },
       data: { status: 'BLOCKED', blockedAt: new Date(), blockedReason: reason },
@@ -2019,6 +2027,9 @@ export async function blockClient({
 
 export async function unblockClient({ userId, actor }: { userId: string; actor: Actor }) {
   return prisma.$transaction(async tx => {
+    // Clients only, same rule as blockClient (audit ACC-01).
+    const u = await tx.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (!u || u.role !== 'CLIENT') throw new Error('Client not found');
     await tx.user.update({ where: { id: userId }, data: { status: 'ACTIVE', blockedAt: null, blockedReason: null } });
     await log(tx, actor.id, 'CLIENT.UPDATE', 'CLIENT', userId, 'Unblocked');
     return { ok: true };
@@ -2587,6 +2598,12 @@ export async function addEntityNote({
 }: { objectType: 'ORDER' | 'PAYMENT' | 'PROXY' | 'CLIENT' | 'PLAN'; objectId: string; body: string; actor: Actor }) {
   return prisma.$transaction(async tx => {
     if (!body.trim()) throw new Error('Note body required');
+    // A CLIENT note must point at a client (audit ACC-01 follow-up): a note on
+    // an ADM- id, or on an id that does not exist, has no page that shows it.
+    if (objectType === 'CLIENT') {
+      const u = await tx.user.findUnique({ where: { id: objectId }, select: { role: true } });
+      if (!u || u.role !== 'CLIENT') throw new Error('Client not found');
+    }
     await tx.entityNote.create({
       data: { objectType, objectId, body: body.trim(), authorId: actor.id },
     });
@@ -2948,7 +2965,7 @@ export async function setClientRisk({
 }: { userId: string; risk: 'NONE' | 'REVIEW' | 'FLAG'; note?: string; actor: Actor }) {
   return prisma.$transaction(async tx => {
     const before = await tx.user.findUnique({ where: { id: userId } });
-    if (!before) throw new Error('Client not found');
+    if (!before || before.role !== 'CLIENT') throw new Error('Client not found'); // clients only (audit ACC-01)
     if (risk !== 'NONE' && !note?.trim()) throw new Error('Note required when raising risk');
     await tx.user.update({ where: { id: userId }, data: { risk, riskNote: note?.trim() || null } });
     await log(tx, actor.id, 'CLIENT.RISK_UPDATE', 'CLIENT', userId,

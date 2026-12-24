@@ -76,8 +76,40 @@ export function changeDetail(ip: string): string {
     known-address rule (IPv6: the /64), so a source that changes only the
     host half of its address stays in one bucket. */
 export function loginIpKey(ip: string): string {
+  return `login:ip:${ipUnit(ip) || 'unknown'}`;
+}
+
+/**
+ * The unit one source counts as: an IPv4 address, or the /64 of an IPv6
+ * address in one canonical spelling ('2001:db8:5:0'), whatever way it was
+ * written — '2001:db8:5::1' and '2001:0db8:5:0:a:b:c:d' are one unit.
+ * (knownIpPrefix cannot do this: it must be a literal prefix of log text.)
+ * Anything that is not a well-formed address is its own unit, as typed.
+ */
+export function ipUnit(ip: string): string {
   const v = normalizeIp(ip);
-  return `login:ip:${(knownIpPrefix(v) ?? v).trim() || 'unknown'}`;
+  if (!v.includes(':') || !/^[0-9a-f:]+$/.test(v)) return v;
+  const halves = v.split('::');
+  if (halves.length > 2) return v;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return v;
+  const groups = [...left, ...Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...right];
+  if (groups.some(g => g.length < 1 || g.length > 4)) return v;
+  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':');
+}
+
+// Per-IP tier. 20, not the earlier 10: since audit ACC-03 a successful
+// sign-in no longer empties the bucket for everybody behind a shared address
+// (see login-throttle.ts), so the room for honest mistakes is doubled instead.
+export const LOGIN_IP_MAX = 20;
+export const LOGIN_IP_WINDOW_MS = 15 * 60_000;
+
+/** Bucket of the failures one IP unit made against one target — a user id,
+    or a loginGhostKey for an email with no account. */
+export function loginPairKey(ip: string, target: string): string {
+  return `login:pair:${loginIpKey(ip).slice('login:ip:'.length)}|${target}`;
 }
 
 /** Bucket key of the per-account burst tier, for a registered account. */

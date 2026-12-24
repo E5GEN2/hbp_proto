@@ -14,13 +14,16 @@ import * as CA from '@/lib/ui-actions/client-actions';
 //   expired, past grace  → Buy again (fresh order — proxies were released)
 //   new + pending        → Complete payment + Cancel order
 export function ClientOrderDetailActions({
-  orderId, status, paymentStatus, autoRenew, expiringActive, pastGrace, buyAgainHref,
+  orderId, status, paymentStatus, autoRenew, expiringActive, expiresAtMs, pastGrace, buyAgainHref,
 }: {
   orderId: string;
   status: string;
   paymentStatus: string;
   autoRenew: boolean;
   expiringActive: boolean;
+  /** The end date this page shows — sent with a renewal so the server can
+      refuse when the order was renewed in the meantime. */
+  expiresAtMs: number | null;
   pastGrace: boolean;
   buyAgainHref: string;
 }) {
@@ -36,7 +39,7 @@ export function ClientOrderDetailActions({
   function doRenew() {
     start(async () => {
       try {
-        const r = (await CA.clientRenewOrderAction(orderId)) as { redirect?: string; newExpiry?: string | number | Date };
+        const r = (await CA.clientRenewOrderAction(orderId, expiresAtMs)) as { redirect?: string; newExpiry?: string | number | Date };
         if (r?.redirect) {
           toast('Insufficient balance', 'Redirecting to checkout', 'info');
           router.push(r.redirect);

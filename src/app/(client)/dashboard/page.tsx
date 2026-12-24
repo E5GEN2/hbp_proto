@@ -11,7 +11,8 @@ import { fullySoldOutDurations } from '@/lib/plan-availability';
 import { purchaseUnitPrice } from '@/lib/renewal';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
-import { expiryInfo, expiryLabel, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
+import { IN_FLIGHT_INCLUDE, payHold } from '@/lib/renewal-charge';
+import { expiryInfo, expiryLabel, expiryTone, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 
 const PAID = ['PAID', 'CONFIRMED', 'FREE'];
@@ -45,7 +46,7 @@ export default async function ClientDashboard() {
       // grace). The tab used to leave the past-due ones out; now both count them.
       where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(nowMs + EXPIRING_WINDOW_MS) } },
       orderBy: { expiresAt: 'asc' },
-      include: { plan: true },
+      include: { plan: true, payments: IN_FLIGHT_INCLUDE },
     }),
     prisma.assignment.count({ where: { order: { clientId: userId, status: { not: 'SUSPENDED' } }, releasedAt: null } }),
     prisma.payment.findMany({ where: { clientId: userId, status: 'REFUNDED' }, orderBy: { createdAt: 'desc' }, take: 10 }),
@@ -175,12 +176,13 @@ export default async function ClientDashboard() {
                       <div className="empty" style={{ padding: '32px 20px' }}><div className="empty-desc">No orders expiring in the next 7 days.</div></div>
                     ) : expiringSoon.map(o => {
                       const x = expiryInfo(o.expiresAt, nowMs);
-                      const tone = x?.tone || 'success';
+                      const hold = payHold(o.payments);
+                      const tone = expiryTone(x, hold) || 'success';
                       return (
                         <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
                           <span className={`widget-dot ${tone}`} />
                           <span className="widget-label">{planDisplayName(o.plan.durationDays)} · {o.region}</span>
-                          <span className="widget-meta">{expiryLabel(o.status, x)}</span>
+                          <span className="widget-meta">{expiryLabel(o.status, x, hold)}</span>
                         </Link>
                       );
                     })}

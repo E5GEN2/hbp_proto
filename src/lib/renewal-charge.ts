@@ -15,6 +15,7 @@
 // The two DB helpers only read/write through the transaction they are given.
 
 import type { Prisma } from '@/generated/prisma/client';
+import type { PayHold } from './expiry';
 
 type Tx = Prisma.TransactionClient;
 
@@ -71,6 +72,26 @@ export function blocksBalanceRenewal(p: ChargeLike): boolean {
     nothing is lost and nothing is charged twice for the term. */
 export function isAbandonable(p: ChargeLike): boolean {
   return p.status === 'AWAITING' && p.renewalDiscountApplied !== null && !fundsSignal(p.npStatus);
+}
+
+/** Prisma `payments` include for a page that needs payHold(). */
+export const IN_FLIGHT_INCLUDE = {
+  where: { OR: [{ status: 'MANUAL_REVIEW' as const }, { status: 'AWAITING' as const, renewalDiscountApplied: { not: null } }] },
+  select: { status: true, npStatus: true, createdAt: true, renewalDiscountApplied: true },
+};
+
+/** Client pages: is money for this order visibly on its way or under
+    verification? Then the server refuses any renewal (blocksBalanceRenewal),
+    so the Renew button is hidden and the order reads "Payment confirming"
+    instead of "Past due". An awaiting charge with no transfer seen does not
+    count: the client may still renew from the balance (it retires that charge).
+    The Renew button is hidden for both non-empty answers. */
+export function payHold(payments: ChargeLike[]): PayHold {
+  const blocking = payments.filter(blocksBalanceRenewal);
+  if (!blocking.length) return '';
+  // A partial transfer never confirms by itself — do not call it "confirming"
+  // unless another payment of the order really is.
+  return blocking.every(p => p.status === 'AWAITING' && p.npStatus === 'partially_paid') ? 'underpaid' : 'confirming';
 }
 
 /** Does this payment hold the sweep? While it does: no "auto-renew failed"

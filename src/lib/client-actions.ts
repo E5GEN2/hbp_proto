@@ -68,9 +68,10 @@ export const clientRequestReplacementAction = guarded(async function clientReque
   return r;
 });
 
-export const clientRenewOrderAction = guarded(async function clientRenewOrderAction(orderId: string) {
+export const clientRenewOrderAction = guarded(async function clientRenewOrderAction(orderId: string, expectedExpiresAt?: number | null) {
   const clientId = await getClientUserId();
-  const r = await T.clientRenewOrder({ orderId, clientId });
+  const expected = expectedExpiresAt === null || (typeof expectedExpiresAt === 'number' && Number.isFinite(expectedExpiresAt)) ? expectedExpiresAt : undefined;
+  const r = await T.clientRenewOrder({ orderId, clientId, expectedExpiresAt: expected });
   // The insufficient-balance branch only computes a checkout redirect — no DB
   // write happened, so skip revalidation entirely: the client is navigating
   // away and every busted path made them wait for it (~12s, audit follow-up).

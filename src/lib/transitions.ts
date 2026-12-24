@@ -23,6 +23,7 @@ import { passwordPolicyError, generateTempPassword } from './password-policy';
 import { loadTierGraceHours, effectiveGraceHours, renewalClosed } from './grace';
 import { targetBucket } from './order-signals';
 import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWayForBalanceRenewal } from './renewal-charge';
+import { renewalStale, RENEWAL_STALE_COPY } from './expiry';
 import { resolveDepositCredit } from './deposit-received';
 import { endOrderNowGate, endOrderPlan, endOrderClientNotice, END_ORDER_NOW_STATUSES, END_ORDER_REASON_MAX } from './end-order';
 import bcrypt from 'bcryptjs';
@@ -204,6 +205,10 @@ export async function markPaymentPaid({
               status: freshOrd.status === 'EXPIRED' ? 'ACTIVE' : freshOrd.status,
               renewalBucket: 'RENEWED',
               lastReminderAt: null,
+              // A renewed order starts its next term with no failed-auto-renew stamp:
+              // the sweep sends its "auto-renew failed" notice only on the first
+              // failure of a term, and a stale stamp would make the next one silent.
+              autoRenewLastAttemptAt: null,
               exception: freshOrd.exception === 'RENEWAL_NOT_EXTENDED' ? null : freshOrd.exception,
             },
           });
@@ -1021,6 +1026,10 @@ export async function extendOrder({
         status: ord.status === 'EXPIRED' ? 'ACTIVE' : ord.status,
         renewalBucket: 'RENEWED',
         lastReminderAt: null,
+        // A renewed order starts its next term with no failed-auto-renew stamp:
+        // the sweep sends its "auto-renew failed" notice only on the first
+        // failure of a term, and a stale stamp would make the next one silent.
+        autoRenewLastAttemptAt: null,
         exception: ord.exception === 'RENEWAL_NOT_EXTENDED' ? null : ord.exception,
       },
     });
@@ -1100,6 +1109,10 @@ export async function reprovisionRenewedOrder(
       credentialsChannel: null,
       renewalBucket: 'RENEWED',
       lastReminderAt: null,
+      // A renewed order starts its next term with no failed-auto-renew stamp:
+      // the sweep sends its "auto-renew failed" notice only on the first
+      // failure of a term, and a stale stamp would make the next one silent.
+      autoRenewLastAttemptAt: null,
       exception: ord.autoProvision && !fullyAssigned ? 'PAID_NOT_PROVISIONED' : null,
       excInfo: ord.autoProvision && !fullyAssigned ? `Renewal re-provisioning — pool had ${assignedCount}/${ord.qty}` : null,
     },
@@ -2775,7 +2788,11 @@ const RENEWAL_BLOCKED_COPY = (status: string) => status === 'AWAITING'
   : 'A payment for this order is being verified — no need to pay again.';
 
 /** Client-initiated renewal. Direct execution when balance suffices, else returns a checkout redirect target. */
-export async function clientRenewOrder({ orderId, clientId }: { orderId: string; clientId: string }) {
+export async function clientRenewOrder({ orderId, clientId, expectedExpiresAt }: {
+  orderId: string; clientId: string;
+  /** The end date (ms) the client saw on the button they clicked — see renewalStale. */
+  expectedExpiresAt?: number | null;
+}) {
   // Snapshot — branch decision happens outside the tx so we can return redirect data
   const o = await prisma.order.findUnique({
     where: { id: orderId },
@@ -2785,6 +2802,10 @@ export async function clientRenewOrder({ orderId, clientId }: { orderId: string;
   if (o.clientId !== clientId) throw new Error('Forbidden');
   if (o.status === 'CANCELLED' || o.status === 'PENDING_RENEWAL') throw new Error('Cannot renew this order');
   if (!o.plan.renewalAllowed) throw new Error('Renewals are not available for this plan');
+  // The page this click came from showed another end date: the order was
+  // renewed (auto-renew after a top-up, the sweep's retry, another tab) or
+  // changed since. Renewing now would charge a second term — refuse.
+  if (renewalStale(expectedExpiresAt, o.expiresAt)) throw new Error(RENEWAL_STALE_COPY(orderId, o.expiresAt ? fmtDate(o.expiresAt) : null));
   // Once an order is past grace AND its proxies have been released, a renewal
   // can no longer be contiguous — the client buys a fresh order (renewal-policy
   // PR). renewalClosed decides by the CLOCK + live-assignment count, never by
@@ -2826,7 +2847,9 @@ export async function clientRenewOrder({ orderId, clientId }: { orderId: string;
     // Insufficient — redirect to checkout
     return {
       ok: true,
-      redirect: `/checkout?duration=${o.plan.durationDays}&qty=${o.qty}&location=${encodeURIComponent(o.region)}&renewOf=${orderId}`,
+      // exp = the end date this renewal is for; the checkout page and the place
+      // route refuse when the order's end date is no longer this one.
+      redirect: `/checkout?duration=${o.plan.durationDays}&qty=${o.qty}&location=${encodeURIComponent(o.region)}&renewOf=${orderId}&exp=${o.expiresAt.getTime()}`,
     };
   }
 
@@ -2930,6 +2953,10 @@ export async function clientRenewOrder({ orderId, clientId }: { orderId: string;
         activatedAt: freshOrd.activatedAt ?? now,
         renewalBucket: 'RENEWED',
         lastReminderAt: null,
+        // A renewed order starts its next term with no failed-auto-renew stamp:
+        // the sweep sends its "auto-renew failed" notice only on the first
+        // failure of a term, and a stale stamp would make the next one silent.
+        autoRenewLastAttemptAt: null,
         exception: freshOrd.exception === 'RENEWAL_NOT_EXTENDED' ? null : freshOrd.exception,
       },
     });

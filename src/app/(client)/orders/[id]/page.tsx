@@ -8,7 +8,8 @@ import { ClientTopbar } from '@/components/client/Topbar';
 import { ClientOrderDetailActions } from '@/components/client/OrderDetailActions';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
-import { canRenewNow } from '@/lib/expiry';
+import { canRenewNow, expiryInfo, needsRenewal, renewalChip } from '@/lib/expiry';
+import { payHold } from '@/lib/renewal-charge';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
 
@@ -29,7 +30,15 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   if (order.clientId !== session!.user.id) redirect('/orders');
 
   const me = await prisma.user.findUnique({ where: { id: session!.user.id } });
-  const expiringActive = canRenewNow(order.status, order.expiresAt, Date.now());
+  const nowMs = Date.now();
+  // Money on its way or under verification: the server refuses a renewal, so
+  // no Renew button, and the order reads "Confirming" rather than "Past due".
+  const hold = payHold(order.payments);
+  // Only past the end date, where the chip below says why (same rule as the list).
+  const renewBlocked = hold !== '' && !!order.expiresAt && order.expiresAt.getTime() <= nowMs;
+  const expiringActive = canRenewNow(order.status, order.expiresAt, nowMs, renewBlocked);
+  // Same chip as the Orders list (one rule, lib/expiry.ts).
+  const dueChip = needsRenewal(order.status, order.expiresAt, nowMs) ? renewalChip(expiryInfo(order.expiresAt, nowMs), hold) : null;
   // Renewal closed (past grace AND proxies released) → the action header offers
   // "Buy again" (fresh checkout of the same terms, no renewOf) instead of
   // "Renew". renewalClosed = clock + live-assignment count; order.assignments is
@@ -102,6 +111,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
               <div className="detail-chips">
                 <span className={`chip ${order.status.toLowerCase().replace('_', '-')}`}>{order.status.charAt(0) + order.status.slice(1).toLowerCase().replace('_', ' ')}</span>
                 {!isPaid && order.status !== 'CANCELLED' && <span className={`chip ${order.paymentStatus.toLowerCase()}`}>{order.paymentStatus.charAt(0) + order.paymentStatus.slice(1).toLowerCase()} payment</span>}
+                {dueChip && <span className={`chip ${dueChip.tone}`}>{dueChip.text}</span>}
                 {order.status === 'ACTIVE' && order.autoRenew && <span className="chip muted">Auto-renew on</span>}
               </div>
             </div>
@@ -112,6 +122,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
                 paymentStatus={order.paymentStatus}
                 autoRenew={order.autoRenew}
                 expiringActive={expiringActive}
+                expiresAtMs={order.expiresAt ? order.expiresAt.getTime() : null}
                 pastGrace={pastGrace}
                 buyAgainHref={buyAgainHref}
               />

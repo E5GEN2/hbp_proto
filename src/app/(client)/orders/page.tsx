@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { ClientTopbar } from '@/components/client/Topbar';
 import { OrdersList, type OrderRow } from '@/components/client/OrdersList';
 import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
+import { IN_FLIGHT_INCLUDE, payHold } from '@/lib/renewal-charge';
 
 export default async function ClientOrdersPage(props: { searchParams: Promise<{ tab?: string }> }) {
   const searchParams = await props.searchParams;
@@ -18,7 +19,7 @@ export default async function ClientOrdersPage(props: { searchParams: Promise<{ 
       where: { clientId: userId },
       // live assignments (releasedAt null) decide "renewal closed" together with
       // the clock — an order that still holds proxies can renew even past grace.
-      include: { plan: true, assignments: { where: { releasedAt: null }, select: { id: true } } },
+      include: { plan: true, assignments: { where: { releasedAt: null }, select: { id: true } }, payments: IN_FLIGHT_INCLUDE },
       orderBy: { createdAt: 'desc' },
     }),
     loadTierGraceHours(),
@@ -46,6 +47,7 @@ export default async function ClientOrdersPage(props: { searchParams: Promise<{ 
     // Renewal closed (past grace AND proxies released) → the card shows "Buy
     // again" instead of "Renew" (the server enforces the same predicate).
     pastGrace: renewalClosed(o.expiresAt, o.assignments.length, graceClient, tierGrace, nowMs),
+    payHold: payHold(o.payments),
   }));
 
   return (

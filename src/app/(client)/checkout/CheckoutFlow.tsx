@@ -24,7 +24,7 @@ const IconQr = () => <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height
 const IconWarning = () => <svg viewBox="0 0 24 24"><path d="M12 2l11 19H1L12 2z" /><path d="M12 9v5M12 17.5h.01" /></svg>;
 
 export function CheckoutFlow({
-  duration, qty: qtyInit, autoExtend: autoExtendInit, location: locationInit, step: stepInit, balance, plans, allowCard = true, allowCrypto = true, renewOf, autoRenewEditable = false, renewalDiscount = null, clientDiscount = null, allSoldOut = false,
+  duration, qty: qtyInit, autoExtend: autoExtendInit, location: locationInit, step: stepInit, balance, plans, allowCard = true, allowCrypto = true, renewOf, renewExpiry, autoRenewEditable = false, renewalDiscount = null, clientDiscount = null, allSoldOut = false,
 }: {
   duration: number;
   qty: number;
@@ -38,6 +38,7 @@ export function CheckoutFlow({
   allowCard?: boolean;
   allowCrypto?: boolean; // admin Payment Providers toggle (crypto)
   renewOf?: string; // renewal mode: paying extends this order — location/qty locked
+  renewExpiry?: number | null; // renewal mode: the order's end date this page was opened for (guard, see place route)
   autoRenewEditable?: boolean; // renewal mode: the order page offers the auto-renew switch right now (order is ACTIVE)
   // Renewal-mode pricing computed server-side by renewalPricing (the ONE
   // pricing source): `total` is exactly what the charge paths will take, and
@@ -100,7 +101,7 @@ export function CheckoutFlow({
   // qty/location/autoExtend live only in client state and would otherwise reset
   // on return. page.tsx already reads all of these back from searchParams.
   const returnTo = renewOf
-    ? `/checkout?renewOf=${renewOf}&step=payment`
+    ? `/checkout?renewOf=${renewOf}&step=payment${typeof renewExpiry === 'number' ? `&exp=${renewExpiry}` : ''}`
     : `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}${autoExtendParam}&step=payment`;
   const depositLink = `/checkout?kind=deposit&returnTo=${encodeURIComponent(returnTo)}`;
 
@@ -137,7 +138,7 @@ export function CheckoutFlow({
           expectedTotal: total,
           ...(method === 'crypto' && payCoin ? { payCoin } : {}),
           ...(opts?.confirmDuplicate ? { confirmDuplicate: true } : {}),
-          ...(renewOf ? { renewOf } : {}),
+          ...(renewOf ? { renewOf, ...(renewExpiry !== undefined ? { expectedExpiry: renewExpiry } : {}) } : {}),
         }),
       });
       // A crashed route returns non-JSON — surface the HTTP status instead of
@@ -152,6 +153,14 @@ export function CheckoutFlow({
       // plans[].price / renewalDiscount re-arrive current, so the summary the
       // buyer retries from shows the price that will actually be charged.
       if (r.status === 409 && j.priceChanged) {
+        setErr(j.error);
+        router.refresh();
+        return;
+      }
+      // The order was renewed (or changed) since this page opened. Nothing was
+      // charged; the refresh re-renders the page, which now shows "This order
+      // has changed" instead of the form (the end date in the URL is stale).
+      if (r.status === 409 && j.expiryChanged) {
         setErr(j.error);
         router.refresh();
         return;

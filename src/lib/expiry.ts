@@ -58,21 +58,66 @@ export function needsRenewal(status: string, expiresAt: Date | number | null | u
   return !!x && (x.expiringSoon || x.past);
 }
 
-/** The manual Renew button: ACTIVE, not ended yet, at most 7 days left (the
-    same window on the list and on the order page). NOT offered past the end
-    date: there the auto-renew retry (sweep, and at once after a deposit) is
-    the renewal path, and a manual renewal next to it can charge a second
-    term. Offering it needs the checkout to detect "already renewed" first. */
-export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
-  return status === 'ACTIVE' && !!expiryInfo(expiresAt, now)?.expiringSoon;
+/** A payment that stops a renewal of the order (lib/renewal-charge.ts payHold):
+    'confirming' — money is on its way or under verification;
+    'underpaid'  — a transfer arrived but for less than the charge: it will not
+                   confirm by itself, the client has to complete it in Billing. */
+export type PayHold = '' | 'confirming' | 'underpaid';
+
+/** The manual Renew button: an ACTIVE order with at most 7 days left or
+    already past its end date (the same reach as the set above) — unless
+    `blocked`: past the end date with a payment hold, where the chip says why
+    ("Confirming" / "Underpaid") and the server would refuse anyway. Past the end date the button is safe only
+    because every renewal request carries the end date the client saw
+    (renewalStale below). */
+export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, blocked = false): boolean {
+  return !blocked && needsRenewal(status, expiresAt, now);
 }
 
+const HOLD_LABEL = { confirming: 'Payment confirming', underpaid: 'Payment incomplete' } as const;
+
 /** Day label for an order card. An ACTIVE order past its end date is not
-    "expired" (its proxies work): it reads "Due 5h ago". */
-export function expiryLabel(status: string, x: ExpiryInfo | null): string {
+    "expired" (its proxies work): "Due 5h ago", or the state of the payment
+    that is covering it. */
+export function expiryLabel(status: string, x: ExpiryInfo | null, hold: PayHold = ''): string {
   if (!x) return '';
-  return status === 'ACTIVE' && x.past ? x.label.replace(/^Expired/, 'Due') : x.label;
+  if (status === 'ACTIVE' && x.past) return hold ? HOLD_LABEL[hold] : x.label.replace(/^Expired/, 'Due');
+  return x.label;
 }
+
+/** Colour of that label and of the dashboard dot: a payment on its way is not an alarm. */
+export function expiryTone(x: ExpiryInfo | null, hold: PayHold = ''): ExpiryInfo['tone'] {
+  if (!x) return '';
+  return x.past && hold ? 'warning' : x.tone;
+}
+
+/** Chip for an order in the renewal set. */
+export function renewalChip(x: ExpiryInfo | null, hold: PayHold = ''): { text: string; tone: string } {
+  if (x?.past) return hold === 'confirming' ? { text: 'Confirming', tone: 'warning' } : hold === 'underpaid' ? { text: 'Underpaid', tone: 'warning' } : { text: 'Past due', tone: 'danger' };
+  return { text: 'Expiring', tone: x?.tone || 'warning' };
+}
+
+// ── "Already renewed" guard ────────────────────────────────────────────────
+// A renewal request says which end date the client was looking at. If the
+// order's end date is different now, something else renewed (or changed) it in
+// between — auto-renew right after a top-up, the sweep's retry, another tab,
+// an admin — and paying again would buy a SECOND term the client did not ask
+// for. The request is refused and nothing is charged.
+
+/** undefined = the caller sent no expectation (old link / old client): no check. */
+export function renewalStale(expectedMs: number | null | undefined, current: Date | null | undefined): boolean {
+  if (expectedMs === undefined) return false;
+  return (current ? current.getTime() : null) !== expectedMs;
+}
+
+/** `exp` URL parameter → expected end date in ms, or undefined when absent/garbage. */
+export function parseExpectedExpiry(raw: string | undefined): number | undefined {
+  if (!raw || !/^\d{1,16}$/.test(raw)) return undefined;
+  return Number(raw);
+}
+
+export const RENEWAL_STALE_COPY = (orderId: string, endsAt: string | null) =>
+  `Order ${orderId} has changed since this page was opened${endsAt ? ` — it now ends on ${endsAt}` : ''}. It may already have been renewed. This request charged nothing.`;
 
 // ── Dashboard "Recent activity" facts (audit CLI-02) ───────────────────────
 

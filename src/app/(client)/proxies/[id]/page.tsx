@@ -10,7 +10,8 @@ import { CredentialsBlock } from '@/components/client/CredentialsBlock';
 import { WhitelistPanel } from '@/components/client/WhitelistPanel';
 import { RotationUrlPanel } from '@/components/client/RotationUrlPanel';
 import { ProxyLabelEdit } from '@/components/client/ProxyLabelEdit';
-import { fmtAdminStamp, daysLeft } from '@/lib/date';
+import { fmtAdminStamp } from '@/lib/date';
+import { expiryInfo } from '@/lib/expiry';
 
 const cap = (s: string) => (s ? s.charAt(0) + s.slice(1).toLowerCase() : '');
 
@@ -30,7 +31,7 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
   const myAssignment = proxy.assignments[0];
   if (!myAssignment || myAssignment.order.clientId !== session!.user.id) notFound();
   const me = await prisma.user.findUnique({ where: { id: session!.user.id } });
-  const d = daysLeft(myAssignment.order.expiresAt);
+  const exp = expiryInfo(myAssignment.order.expiresAt, Date.now());
 
   return (
     <>
@@ -80,7 +81,7 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
                   <div className="kv-row"><span className="kv-label">Order</span><span className="kv-val"><Link href={`/orders/${myAssignment.order.id}`} className="mono td-link">{myAssignment.order.id}</Link></span></div>
                   <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planDisplayName(myAssignment.order.plan.durationDays)}</span></div>
                   <div className="kv-row"><span className="kv-label">Carrier · Region</span><span className="kv-val">{proxy.carrier} · {proxy.region}</span></div>
-                  <div className="kv-row"><span className="kv-label">Expires</span><span className="kv-val mono" style={{ whiteSpace: 'nowrap' }}>{fmtAdminStamp(myAssignment.order.expiresAt)}{d != null && d > 0 ? ` · ${d}d left` : ''}</span></div>
+                  <div className="kv-row"><span className="kv-label">Expires</span><span className="kv-val mono" style={{ whiteSpace: 'nowrap' }}>{fmtAdminStamp(myAssignment.order.expiresAt)}{exp && !exp.past ? ` · ${exp.label}` : ''}</span></div>
                   <div className="kv-row kv-row-stack">
                     <span className="kv-label">Label</span>
                     <ProxyLabelEdit proxyId={proxy.id} current={proxy.label} />

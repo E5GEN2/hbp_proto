@@ -7,7 +7,8 @@ import { prisma } from '@/lib/prisma';
 import { ClientTopbar } from '@/components/client/Topbar';
 import { ClientOrderDetailActions } from '@/components/client/OrderDetailActions';
 import { money } from '@/lib/money';
-import { daysLeft, fmtAdminStamp } from '@/lib/date';
+import { fmtAdminStamp } from '@/lib/date';
+import { canRenewNow } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
 
@@ -28,8 +29,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   if (order.clientId !== session!.user.id) redirect('/orders');
 
   const me = await prisma.user.findUnique({ where: { id: session!.user.id } });
-  const dl = daysLeft(order.expiresAt);
-  const expiringActive = order.status === 'ACTIVE' && dl != null && dl > 0 && dl <= 7;
+  const expiringActive = canRenewNow(order.status, order.expiresAt, Date.now());
   // Renewal closed (past grace AND proxies released) → the action header offers
   // "Buy again" (fresh checkout of the same terms, no renewOf) instead of
   // "Renew". renewalClosed = clock + live-assignment count; order.assignments is

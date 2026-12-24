@@ -10,7 +10,8 @@ import { collapseLiveByDuration } from '@/lib/plan-tiers';
 import { fullySoldOutDurations } from '@/lib/plan-availability';
 import { purchaseUnitPrice } from '@/lib/renewal';
 import { money } from '@/lib/money';
-import { daysLeft, fmtAdminStamp } from '@/lib/date';
+import { fmtAdminStamp } from '@/lib/date';
+import { expiryInfo, expiryLabel, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 
 const PAID = ['PAID', 'CONFIRMED', 'FREE'];
@@ -28,16 +29,21 @@ export default async function ClientDashboard() {
   const userId = session!.user.id;
   const me = await prisma.user.findUnique({ where: { id: userId } });
 
+  const nowMs = Date.now();
   const [orders, activeOrders, expiringSoon, proxies, refundedPayments, faulty] = await Promise.all([
     prisma.order.findMany({
       where: { clientId: userId },
       orderBy: { createdAt: 'desc' },
       take: 10,
-      include: { plan: true },
+      // Confirmed payments: the feed stamps "paid" with the confirmation time.
+      include: { plan: true, payments: { where: { confirmedAt: { not: null } }, select: { confirmedAt: true } } },
     }),
     prisma.order.count({ where: { clientId: userId, status: 'ACTIVE' } }),
     prisma.order.findMany({
-      where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(Date.now() + 7 * 86_400_000) } },
+      // Same set as the Orders page's Expiring tab (needsRenewal, lib/expiry.ts):
+      // ACTIVE with at most 7 days left, or already past the end date (auto-renew
+      // grace). The tab used to leave the past-due ones out; now both count them.
+      where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(nowMs + EXPIRING_WINDOW_MS) } },
       orderBy: { expiresAt: 'asc' },
       include: { plan: true },
     }),
@@ -54,7 +60,8 @@ export default async function ClientDashboard() {
   const recentOrders = orders.slice(0, 5);
 
   // ── Activity feed (synthesized from orders / refunds / proxy health) ──
-  type Ev = { at: Date; seq: number; dot: string; title: ReactNode; detail: ReactNode };
+  // `stamp` replaces the time for an entry that is a current state, not an event.
+  type Ev = { at: Date; seq: number; dot: string; title: ReactNode; detail: ReactNode; stamp?: string };
   const events: Ev[] = [];
   for (const o of orders) {
     const planLbl = `${planDisplayName(o.plan.durationDays)} · ${o.region}`;
@@ -71,7 +78,7 @@ export default async function ClientDashboard() {
           title: <>Order <Link href={`/orders/${o.id}`} className="td-link">{o.id}</Link> provisioned</>,
           detail: `${o.qty} mobile ${o.qty === 1 ? 'proxy' : 'proxies'} in ${o.region}.` });
       }
-      events.push({ at: o.createdAt, seq: LIFECYCLE.paid, dot: 'success',
+      events.push({ at: orderPaidAt(o.createdAt, o.payments), seq: LIFECYCLE.paid, dot: 'success',
         title: <>Order <Link href={`/orders/${o.id}`} className="td-link">{o.id}</Link> paid</>,
         detail: `${planLbl} · ${money(Number(o.amount))}.` });
     } else if (o.paymentStatus === 'AWAITING' || o.paymentStatus === 'PENDING') {
@@ -93,13 +100,17 @@ export default async function ClientDashboard() {
   for (const p of refundedPayments) {
     events.push({ at: p.refundedAt ?? p.createdAt, seq: LIFECYCLE.refunded, dot: 'muted',
       title: <>Payment <Link href="/billing" className="td-link">{p.id}</Link> refunded</>,
-      detail: `${money(Number(p.refundedAmount ?? p.gross))} returned to ${p.method}.` });
+      detail: refundDetail(money(Number(p.refundedAmount ?? p.gross))) });
   }
   for (const a of faulty) {
     const px = a.proxy;
-    events.push({ at: a.assignedAt ?? new Date(), seq: LIFECYCLE.alert, dot: px.health === 'OFFLINE' ? 'danger' : 'warning',
+    // A current state, not a dated event: the portal does not record when a
+    // proxy's health changed (this entry used to carry the day the proxy was
+    // attached and the words "Status flipped to"). Shown on top, stamped "Now";
+    // the bell carries the dated alert.
+    events.push({ at: new Date(nowMs), stamp: 'Now', seq: LIFECYCLE.alert, dot: px.health === 'OFFLINE' ? 'danger' : 'warning',
       title: <>Health alert on <Link href={`/proxies/${px.id}`} className="td-link">{px.id}</Link></>,
-      detail: <>Status flipped to <span className={`chip ${px.health.toLowerCase()}`}>{px.health.toLowerCase()}</span>{px.health === 'OFFLINE' ? ' — replacement available.' : '.'}</> });
+      detail: <>Currently <span className={`chip ${px.health.toLowerCase()}`}>{px.health.toLowerCase()}</span> — you can request a replacement on the proxy page.</> });
   }
   // Newest first — bucket by second, break ties by lifecycle stage. See lib/timeline.ts.
   events.sort(byRecency);
@@ -163,13 +174,13 @@ export default async function ClientDashboard() {
                     {expiringSoon.length === 0 ? (
                       <div className="empty" style={{ padding: '32px 20px' }}><div className="empty-desc">No orders expiring in the next 7 days.</div></div>
                     ) : expiringSoon.map(o => {
-                      const d = daysLeft(o.expiresAt) ?? 0;
-                      const tone = d <= 2 ? 'danger' : d <= 5 ? 'warning' : 'success';
+                      const x = expiryInfo(o.expiresAt, nowMs);
+                      const tone = x?.tone || 'success';
                       return (
                         <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
                           <span className={`widget-dot ${tone}`} />
                           <span className="widget-label">{planDisplayName(o.plan.durationDays)} · {o.region}</span>
-                          <span className="widget-meta">{d}d left</span>
+                          <span className="widget-meta">{expiryLabel(o.status, x)}</span>
                         </Link>
                       );
                     })}
@@ -188,7 +199,7 @@ export default async function ClientDashboard() {
                       <div className="tl-item" key={i}>
                         <span className={`tl-dot ${e.dot}`} />
                         <div className="tl-body">
-                          <span className="tl-stamp">{fmtAdminStamp(e.at)}</span>
+                          <span className="tl-stamp">{e.stamp ?? fmtAdminStamp(e.at)}</span>
                           <span className="tl-title">{e.title}</span>
                           <span className="tl-detail">{e.detail}</span>
                         </div>

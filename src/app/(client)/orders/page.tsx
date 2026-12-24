@@ -63,7 +63,7 @@ export default async function ClientOrdersPage(props: { searchParams: Promise<{ 
                 New order
               </Link>
             </div>
-            <OrdersList orders={rows} initialTab={searchParams.tab} />
+            <OrdersList orders={rows} initialTab={searchParams.tab} nowMs={nowMs} />
           </div>
         </div>
       </main>

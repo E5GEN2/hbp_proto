@@ -18,6 +18,8 @@ eq('NaN date', expiryInfo(new Date('x'), NOW), null);
 
 // The defect: under 12 hours left used to round to 0 days → chip "Active", no Renew.
 eq('20 minutes left', pick(20 * 60_000), [1, true, 'danger', '<1h left']);
+eq('exactly 1 hour left', pick(H), [1, true, 'danger', '1h left']);
+eq('exactly 1 hour ago', at(-H).label, 'Expired 1h ago');
 eq('3 hours left', pick(3 * H), [1, true, 'danger', '3h left']);
 eq('11 hours left', pick(11 * H), [1, true, 'danger', '11h left']);
 eq('23h 59m left', pick(24 * H - 60_000), [1, true, 'danger', '23h left']);

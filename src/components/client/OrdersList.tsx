@@ -54,10 +54,13 @@ const EMPTY_COPY: Record<Tab, { title: string; desc: string }> = {
   past: { title: 'No past orders.', desc: 'Expired and cancelled orders will appear here.' },
 };
 
-export function OrdersList({ orders, initialTab }: { orders: OrderRow[]; initialTab?: string }) {
+export function OrdersList({ orders, initialTab, nowMs }: { orders: OrderRow[]; initialTab?: string; nowMs: number }) {
   const router = useRouter();
   const toast = useToast();
-  const now = Date.now();
+  // The server's clock for this render: labels change by the hour near the
+  // end date, so the browser must not recompute them with its own clock
+  // (text mismatch on hydration). Refreshed with every server render.
+  const now = nowMs;
 
   const valid: Tab[] = ['active', 'expiring', 'past'];
   const [tab, setTabState] = useState<Tab>(valid.includes(initialTab as Tab) ? (initialTab as Tab) : 'active');

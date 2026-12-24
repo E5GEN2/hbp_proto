@@ -121,9 +121,9 @@ export const endOrderNowAction = guarded(async function endOrderNowAction(orderI
   return r;
 });
 
-export const extendOrderAction = guarded(async function extendOrderAction(orderId: string, additionalDays?: number) {
+export const extendOrderAction = guarded(async function extendOrderAction(orderId: string, additionalDays?: number, reason?: string) {
   const actor = await getAdminActor();
-  const r = await T.extendOrder({ orderId, actor, additionalDays, paymentMethod: 'comp' });
+  const r = await T.extendOrder({ orderId, actor, additionalDays, paymentMethod: 'comp', reason: typeof reason === 'string' ? reason : undefined });
   bust();
   return r;
 });

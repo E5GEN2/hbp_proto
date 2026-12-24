@@ -131,3 +131,44 @@ export function renewalBase(expiresAt: Date | null, durationDays: number, now: D
   if (expiresAt && expiresAt.getTime() + durationDays * 86_400_000 > now.getTime()) return expiresAt;
   return now;
 }
+
+// ── Admin Extend (audit OPS-03) ────────────────────────────────────────────
+// One rule for the date the dialog shows and the date the server saves.
+//   · An EXPIRED order that holds no proxies starts a FRESH term: its proxies
+//     went back to the pool at expiry, so it is re-provisioned and the granted
+//     days count from now.
+//   · Every other order is extended from its current expiry (renewalBase: in
+//     grace the days already spent are not handed back as a bonus).
+export function extendStartsFreshTerm(status: string, liveAssignments: number): boolean {
+  return status === 'EXPIRED' && liveAssignments === 0;
+}
+
+export function extendedExpiry(
+  o: { status: string; expiresAt: Date | null; liveAssignments: number },
+  days: number,
+  now: Date,
+): Date {
+  const base = extendStartsFreshTerm(o.status, o.liveAssignments) ? now : renewalBase(o.expiresAt, days, now);
+  return new Date(base.getTime() + days * 86_400_000);
+}
+
+/** Periods the Extend dialog offers: 7 / 30 / 90 and the plan's own term. */
+export function extendPeriodOptions(planDays: number): number[] {
+  return [...new Set([7, 30, 90, planDays])].filter(d => Number.isInteger(d) && d >= 1).sort((a, b) => a - b);
+}
+
+// ── Mark healthy (audit OPS-02) ────────────────────────────────────────────
+// What the client is told when a faulty proxy on their order is healed.
+//   · The order was not flagged as short of proxies, or the flag is the
+//     client's own replacement request (still open, owned by Replace): nothing.
+//   · Every proxy serves again: "no replacement needed".
+//   · Others are still faulty or missing: say so — never "no replacement needed".
+export function healNotice(
+  a: { proxyId: string; orderId: string; wasUnderProvisioned: boolean; clientRequest: boolean; live: number; qty: number },
+): { level: 'SUCCESS' | 'INFO'; text: string; allServing: boolean } | null {
+  if (!a.wasUnderProvisioned || a.clientRequest) return null;
+  if (a.live >= a.qty) {
+    return { level: 'SUCCESS', allServing: true, text: `Proxy ${a.proxyId} on order ${a.orderId} is healthy again — no replacement needed` };
+  }
+  return { level: 'INFO', allServing: false, text: `Proxy ${a.proxyId} on order ${a.orderId} is healthy again — ${a.live}/${a.qty} proxies working, a replacement for the rest is still being arranged` };
+}

@@ -6,17 +6,22 @@ import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { extendOrderAction } from '@/lib/ui-actions/admin-actions';
 import { fmtAdminStamp } from '@/lib/date';
+import { extendedExpiry, extendPeriodOptions, extendStartsFreshTerm } from '@/lib/renewal';
 
 type Mode = 'same' | 'changeQty' | 'swap';
 
 export function ExtendOrderModal({
-  open, onClose, orderId, currentQty, currentDuration, currentExpiry,
+  open, onClose, orderId, currentQty, currentDuration, currentExpiry, status, liveProxies,
 }: {
   open: boolean; onClose: () => void;
   orderId: string;
   currentQty: number;
   currentDuration: number;
   currentExpiry: Date | null;
+  /** Order status and the number of proxies it holds now: an EXPIRED order
+      with none starts a fresh term (see extendedExpiry in lib/renewal). */
+  status: string;
+  liveProxies: number;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -24,6 +29,7 @@ export function ExtendOrderModal({
   const [mode, setMode] = useState<Mode>('same');
   const [periodDays, setPeriodDays] = useState(currentDuration);
   const [newQty, setNewQty] = useState(currentQty);
+  const [reason, setReason] = useState('');
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -31,14 +37,24 @@ export function ExtendOrderModal({
       setMode('same');
       setPeriodDays(currentDuration);
       setNewQty(currentQty);
+      setReason('');
       setErr(null);
     }
   }, [open, currentDuration, currentQty]);
 
-  const newExpiry = useMemo(() => {
-    const base = currentExpiry && currentExpiry > new Date() ? currentExpiry : new Date();
-    return new Date(base.getTime() + periodDays * 86_400_000);
-  }, [currentExpiry, periodDays]);
+  // The same rule the server applies (audit OPS-03) — the preview used to be
+  // max(expiry, now) + days, which is not what extendOrder saves.
+  const freshTerm = extendStartsFreshTerm(status, liveProxies);
+  const newExpiry = useMemo(
+    () => extendedExpiry({ status, expiresAt: currentExpiry, liveAssignments: liveProxies }, periodDays, new Date()),
+    // `open` re-reads the clock each time the dialog opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [status, currentExpiry, liveProxies, periodDays, open],
+  );
+  const periodOptions = useMemo(
+    () => extendPeriodOptions(currentDuration).map(d => ({ value: String(d), label: d === currentDuration ? `${d} days (plan term)` : `${d} days` })),
+    [currentDuration],
+  );
 
   const qtyDelta = newQty - currentQty;
   const carryover = mode === 'changeQty' ? Math.min(currentQty, newQty) : currentQty;
@@ -51,8 +67,9 @@ export function ExtendOrderModal({
     if (mode === 'changeQty' && (newQty < 1 || newQty > 20)) return setErr('Quantity must be 1-20');
     start(async () => {
       try {
-        const r = await extendOrderAction(orderId, periodDays);
-        toast('Order extended', `New expiry: ${fmtAdminStamp(r.newExpiry)}`, 'success');
+        const r = await extendOrderAction(orderId, periodDays, reason.trim() || undefined);
+        if (r.newExpiry) toast('Order extended', `New expiry: ${fmtAdminStamp(r.newExpiry)}`, 'success');
+        else toast('Order renewed — waiting for proxies', 'The term starts when the proxies are assigned.', 'success');
         onClose();
         router.refresh();
       } catch (e: any) { setErr(e?.message ?? 'Failed'); }
@@ -84,7 +101,7 @@ export function ExtendOrderModal({
             value={String(periodDays)}
             onChange={v => setPeriodDays(parseInt(v, 10))}
             placeholder={null}
-            options={[{ value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }]}
+            options={periodOptions}
           />
         </div>
         <div>
@@ -96,6 +113,10 @@ export function ExtendOrderModal({
           <div className="form-input" style={{ display: 'flex', alignItems: 'center', color: 'var(--muted)', cursor: 'default' }}>
             No charge — manual / goodwill extension
           </div>
+        </div>
+        <div style={{ gridColumn: '1 / -1' }}>
+          <label className="form-label">Reason <span style={{ color: 'var(--muted)', fontWeight: 400 }}>· optional, saved in the audit log</span></label>
+          <input className="form-input" value={reason} maxLength={200} onChange={e => setReason(e.target.value)} placeholder="e.g. goodwill after an outage" />
         </div>
         {mode === 'changeQty' && (
           <div style={{ gridColumn: '1 / -1' }}>
@@ -119,9 +140,17 @@ export function ExtendOrderModal({
           <Stat label="Total" value={mode === 'changeQty' ? newQty : currentQty} bold />
         </div>
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-          <span style={{ color: 'var(--muted)' }}>New expiry</span>
+          <span style={{ color: 'var(--muted)' }}>{freshTerm ? 'New term · starts now, ends' : 'New expiry'}</span>
           <span style={{ color: 'var(--text)', fontWeight: 600 }}>{fmtAdminStamp(newExpiry)}</span>
         </div>
+        {freshTerm && (
+          <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.5 }}>
+            This order expired and holds no proxies: it gets {currentQty} fresh {currentQty === 1 ? 'proxy' : 'proxies'} from the pool and a new term.
+            {periodDays === currentDuration
+              ? ' If the pool is short, the order waits for proxies and the term starts when they are assigned.'
+              : ` If the pool is short, a ${periodDays}-day term cannot start and nothing is changed — only the plan term (${currentDuration} days) can wait for proxies.`}
+          </div>
+        )}
       </div>
       {mode === 'swap' && (
         <div style={{ marginTop: 12, padding: 10, background: 'var(--info-dim)', color: 'var(--info)', borderRadius: 6, fontSize: 12 }}>

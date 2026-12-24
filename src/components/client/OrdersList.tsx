@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { fmtAdminStamp } from '@/lib/date';
 import { money } from '@/lib/money';
 import * as CA from '@/lib/ui-actions/client-actions';
+import { expiryInfo, isExpiringSoon } from '@/lib/expiry';
 
 export type OrderRow = {
   id: string;
@@ -30,7 +31,6 @@ export type OrderRow = {
 };
 
 type Tab = 'active' | 'expiring' | 'past';
-const DAY = 86_400_000;
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 
 const PAGE_SIZE = 15;
@@ -40,22 +40,13 @@ function tabGroups(o: OrderRow, now: number): Tab[] {
   const groups: Tab[] = [];
   if (o.status === 'ACTIVE' || o.status === 'NEW' || o.status === 'PROVISIONING') {
     groups.push('active');
-    if (o.status === 'ACTIVE' && o.expiresAt && o.expiresAt - now <= 7 * DAY && o.expiresAt - now > 0) groups.push('expiring');
+    if (isExpiringSoon(o.status, o.expiresAt, now)) groups.push('expiring');
   } else if (o.status === 'EXPIRED' || o.status === 'CANCELLED') {
     groups.push('past');
   }
   return groups;
 }
 
-function daysLeftBucket(o: OrderRow, now: number): { d: number | null; tone: string; label: string } {
-  if (!o.expiresAt) return { d: null, tone: '', label: '' };
-  const d = Math.round((o.expiresAt - now) / DAY);
-  if (d < 0) return { d, tone: 'danger', label: `Expired ${Math.abs(d)}d ago` };
-  if (d === 0) return { d, tone: 'danger', label: 'Expires today' };
-  if (d <= 2) return { d, tone: 'danger', label: `${d}d left` };
-  if (d <= 5) return { d, tone: 'warning', label: `${d}d left` };
-  return { d, tone: '', label: `${d}d left` };
-}
 
 const EMPTY_COPY: Record<Tab, { title: string; desc: string }> = {
   active: { title: 'No active orders.', desc: "When you buy a plan, it shows up here while it's running." },
@@ -221,8 +212,11 @@ function OrderCard({
   onCancel: () => void;
   onContinue: () => void;
 }) {
-  const b = daysLeftBucket(o, now);
-  const expiringSoon = o.status === 'ACTIVE' && b.d != null && b.d > 0 && b.d <= 7;
+  // One rule for the tab, the chip, the day label and the Renew button
+  // (lib/expiry.ts, audit CLI-03).
+  const x = expiryInfo(o.expiresAt, now);
+  const b = { tone: x?.tone ?? '', label: x?.label ?? '' };
+  const expiringSoon = isExpiringSoon(o.status, o.expiresAt, now);
   const statusLower = o.status.toLowerCase();
   const payLower = o.paymentStatus.toLowerCase();
   const isPaid = PAID.includes(o.paymentStatus);
@@ -261,7 +255,7 @@ function OrderCard({
     ) : null;
 
   let actions: ReactNode;
-  const expiringActive = o.status === 'ACTIVE' && o.expiresAt && b.d != null && b.d > 0 && b.d <= 7;
+  const expiringActive = expiringSoon;
   if (o.status === 'EXPIRED' && o.pastGrace) {
     // Grace window is over — its proxies were released, so a contiguous renewal
     // is no longer possible. "Buy again" opens a fresh checkout of the same

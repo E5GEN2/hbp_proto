@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { planOpenToClients } from '@/lib/checkout-policy';
 import { getServerSession } from 'next-auth';
 import { z } from 'zod';
 import { authOptions } from '@/lib/auth';
@@ -103,8 +104,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Ordering is temporarily paused — please try again later.' }, { status: 403 });
   }
 
-  const plan = await prisma.plan.findUnique({ where: { id: planId } });
-  if (!plan || !plan.active || plan.deletedAt) return NextResponse.json({ error: 'Plan unavailable' }, { status: 400 });
+  // The same rule the checkout page lists plans by (audit PUR-03): this check
+  // looked at active/deleted only, so a client could buy an INTERNAL plan, or
+  // a plan in a location the admin removed, by posting its id.
+  const [plan, liveRegionItems] = await Promise.all([
+    prisma.plan.findUnique({ where: { id: planId } }),
+    prisma.catalogItem.findMany({ where: { kind: 'REGION', enabled: true }, select: { value: true } }),
+  ]);
+  if (!plan || !planOpenToClients(plan, new Set(liveRegionItems.map(r => r.value)))) {
+    return NextResponse.json({ error: 'Plan unavailable' }, { status: 400 });
+  }
 
   // One unpaid self-serve order per plan: a stale tab or back-button retry
   // must not stack duplicates. The client resolves it on the completion page

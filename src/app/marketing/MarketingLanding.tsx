@@ -15,7 +15,7 @@ import { MarketingView } from './MarketingView';
 // from=site lets the auth page show a "Back to site" link.
 const SIGNIN_HREF = '/login?from=site';
 const buyHref = (days: number) =>
-  `/login?return=${encodeURIComponent(`/checkout?duration=${days}&qty=1&autoExtend=1&ref=site`)}`;
+  `/login?return=${encodeURIComponent(`/checkout?duration=${days}&qty=1&ref=site`)}`;
 
 export async function MarketingLanding() {
   // Plan cards come entirely from live admin data: one card per DISTINCT

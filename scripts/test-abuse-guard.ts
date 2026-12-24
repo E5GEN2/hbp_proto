@@ -9,8 +9,8 @@ import {
 import { loginDetail, maskEmail } from '../src/lib/auth-audit';
 import { adminBurstAlert, adminLoginThrottleAlert } from '../src/lib/telegram';
 import { hitRateLimit, countHits, forgiveHits, recordHit } from '../src/lib/rate-limit';
-import { ipHeldFor, recordLoginFailure, forgiveLoginFailures } from '../src/lib/login-throttle';
-import { LOGIN_IP_MAX, loginPairKey } from '../src/lib/abuse-guard';
+import { reserveLoginAttempt, recordLoginFailure, releaseLoginAttempt, forgiveLoginFailures } from '../src/lib/login-throttle';
+import { LOGIN_IP_MAX, ipUnit, loginPairKey } from '../src/lib/abuse-guard';
 
 let pass = 0, fail = 0;
 function eq(label: string, got: unknown, want: unknown) {
@@ -80,7 +80,7 @@ eq('normalizeIp: ipv4-mapped', normalizeIp('::FFFF:73.12.4.9'), '73.12.4.9');
 // ── bucket keys ───────────────────────────────────────────────────────────
 eq('ip key: IPv4 is the address', loginIpKey('73.12.4.9'), 'login:ip:73.12.4.9');
 eq('ip key: IPv6 hosts of one /64 share a bucket', loginIpKey('2a01:cb00:1:2:aaaa:bbbb:cccc:dddd'), loginIpKey('2A01:CB00:1:2:1:2:3:4'));
-eq('ip key: compressed hosts of one /64 share it too', [loginIpKey('2a01:cb00:1:2::1'), loginIpKey('2a01:cb00:1:2::ffff:2')], ['login:ip:2a01:cb00:1:2:', 'login:ip:2a01:cb00:1:2:']);
+eq('ip key: compressed hosts of one /64 share it too', [loginIpKey('2a01:cb00:1:2::1'), loginIpKey('2a01:cb00:1:2::ffff:2')], ['login:ip:2a01:cb00:1:2', 'login:ip:2a01:cb00:1:2']);
 eq('ip key: another /64 is another bucket', loginIpKey('2a01:cb00:1:3:aaaa:bbbb:cccc:dddd') === loginIpKey('2a01:cb00:1:2:1:2:3:4'), false);
 eq('ip key: unreadable address', loginIpKey(''), 'login:ip:unknown');
 eq('account key is the user id', loginAccountKey('USR-0042'), 'login:acct:USR-0042');
@@ -124,33 +124,51 @@ eq('attempts 11 and 12 are refused', waits.slice(LOGIN_ACCT_MAX).every(w => w > 
 }
 eq('pair key: IPv4', loginPairKey('73.12.4.9', 'USR-0001'), 'login:pair:73.12.4.9|USR-0001');
 eq('pair key: one /64 is one unit', loginPairKey('2a01:cb00:1:2::1', 'USR-0001'), loginPairKey('2A01:CB00:1:2:9:8:7:6', 'USR-0001'));
+// ipUnit: every spelling of one /64 is one unit (review C-3)
+eq('unit: ipv4', ipUnit('73.12.4.9'), '73.12.4.9');
+eq('unit: full ipv6', ipUnit('2A01:CB00:0001:0002:aaaa:bbbb:cccc:dddd'), '2a01:cb00:1:2');
+eq('unit: :: in the host half', ipUnit('2a01:cb00:1:2::5'), '2a01:cb00:1:2');
+eq('unit: zero group inside the /64, compressed', ipUnit('2001:db8:5::1'), '2001:db8:5:0');
+eq('unit: the same /64 written out', ipUnit('2001:db8:5:0:a:b:c:d'), '2001:db8:5:0');
+eq('unit: hosts ::1 and ::2 of one /64 share a bucket', loginIpKey('2001:db8:5::1'), loginIpKey('2001:db8:5::2'));
+eq('unit: trailing ::', ipUnit('2001:db8:5:6::'), '2001:db8:5:6');
+eq('unit: loopback', ipUnit('::1'), '0:0:0:0');
+eq('unit: ipv4-mapped', ipUnit('::ffff:73.12.4.9'), '73.12.4.9');
+eq('unit: malformed stays as typed', [ipUnit('1:2:3'), ipUnit('a::b::c'), ipUnit('12345::1'), ipUnit('unknown'), ipUnit('')], ['1:2:3', 'a::b::c', '12345::1', 'unknown', '']);
+const held = (ip: string) => !reserveLoginAttempt(ip);
 {
   // The bypass from the audit: guess at victims, sign in to my own account, repeat.
   const atk = '198.51.100.77';
   let refusedAt = 0;
   for (let i = 1; i <= 60 && !refusedAt; i++) {
-    if (ipHeldFor(atk)) { refusedAt = i; break; }
-    recordLoginFailure(atk, `USR-victim-${i % 7}`);
-    if (i % 9 === 0) forgiveLoginFailures(atk, 'USR-attacker');   // own-account sign-in
+    if (held(atk)) { refusedAt = i; break; }
+    if (i % 10 === 0) { releaseLoginAttempt(atk); forgiveLoginFailures(atk, 'USR-attacker'); }   // own-account sign-in
+    else recordLoginFailure(atk, `USR-victim-${i % 7}`);
   }
-  eq('guess-then-sign-in-to-own-account is held after LOGIN_IP_MAX failures', refusedAt, LOGIN_IP_MAX + 1);
+  // 20 failures need 22 attempts: two of the first 22 were the attacker's own sign-ins.
+  eq('guess-then-sign-in-to-own-account is held once LOGIN_IP_MAX guesses failed', refusedAt, LOGIN_IP_MAX + 3);
 }
 {
   // An honest person: mistypes their own password, then gets it right.
   const me = '198.51.100.78';
-  for (let i = 0; i < 6; i++) recordLoginFailure(me, 'USR-me');
-  recordLoginFailure(me, 'USR-colleague');   // somebody else on the same address
-  forgiveLoginFailures(me, 'USR-me');
+  for (let i = 0; i < 6; i++) { held(me); recordLoginFailure(me, 'USR-me'); }
+  held(me); recordLoginFailure(me, 'USR-colleague');   // somebody else on the same address
+  held(me); releaseLoginAttempt(me); forgiveLoginFailures(me, 'USR-me');
   let room = 0;
-  while (!ipHeldFor(me) && room < 100) { recordLoginFailure(me, 'USR-x'); room++; }
+  while (!held(me) && room < 100) { recordLoginFailure(me, 'USR-x'); room++; }
   eq('own mistypes are forgiven by own success; the colleague\'s failure stays', room, LOGIN_IP_MAX - 1);
-  forgiveLoginFailures(me, 'USR-me');
-  eq('a second success with nothing to forgive changes nothing', ipHeldFor(me) > 0, true);
 }
 {
-  const a = '198.51.100.79';
-  recordLoginFailure(a, 'USR-a');
-  eq('an unreadable address has its own unit', ipHeldFor('unknown'), 0);
+  // A parallel burst: 300 requests all reserve before any password is checked.
+  const burstIp = '198.51.100.80';
+  const let_through = Array.from({ length: 300 }, () => reserveLoginAttempt(burstIp)).filter(Boolean).length;
+  eq('a parallel burst gets exactly LOGIN_IP_MAX guesses checked', let_through, LOGIN_IP_MAX);
+}
+{
+  // A blocked account with the right password does not use up the address.
+  const b = '198.51.100.81';
+  for (let i = 0; i < 50; i++) { if (reserveLoginAttempt(b)) releaseLoginAttempt(b); }
+  eq('released attempts leave the budget whole', reserveLoginAttempt(b), true);
 }
 
 // ── BurstMeter ────────────────────────────────────────────────────────────

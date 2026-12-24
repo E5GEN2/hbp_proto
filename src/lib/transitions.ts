@@ -2598,6 +2598,12 @@ export async function addEntityNote({
 }: { objectType: 'ORDER' | 'PAYMENT' | 'PROXY' | 'CLIENT' | 'PLAN'; objectId: string; body: string; actor: Actor }) {
   return prisma.$transaction(async tx => {
     if (!body.trim()) throw new Error('Note body required');
+    // A CLIENT note must point at a client (audit ACC-01 follow-up): a note on
+    // an ADM- id, or on an id that does not exist, has no page that shows it.
+    if (objectType === 'CLIENT') {
+      const u = await tx.user.findUnique({ where: { id: objectId }, select: { role: true } });
+      if (!u || u.role !== 'CLIENT') throw new Error('Client not found');
+    }
     await tx.entityNote.create({
       data: { objectType, objectId, body: body.trim(), authorId: actor.id },
     });

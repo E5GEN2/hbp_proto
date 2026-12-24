@@ -4,6 +4,11 @@
 const buckets = new Map<string, number[]>();
 const MAX_KEYS = 10_000;
 const STALE_MS = 2 * 60 * 60 * 1000; // just above the largest window in use
+// The sign-in failure buckets (per IP, and per IP + target) use a 15-minute
+// window and are the keys a flood creates fastest — two per failed attempt.
+// They are dropped as soon as their window has passed.
+const LOGIN_STALE_MS = 16 * 60 * 1000;
+const isLoginFailureKey = (key: string) => key.startsWith('login:ip:') || key.startsWith('login:pair:');
 const SWEEP_EVERY_MS = 60 * 1000;
 let lastSweepAt = 0;
 
@@ -11,7 +16,7 @@ function sweep(now: number) {
   if (buckets.size <= MAX_KEYS || now - lastSweepAt < SWEEP_EVERY_MS) return;
   lastSweepAt = now;
   for (const [key, hits] of buckets) {
-    if ((hits[hits.length - 1] ?? 0) < now - STALE_MS) buckets.delete(key);
+    if ((hits[hits.length - 1] ?? 0) < now - (isLoginFailureKey(key) ? LOGIN_STALE_MS : STALE_MS)) buckets.delete(key);
   }
 }
 

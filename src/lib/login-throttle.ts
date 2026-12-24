@@ -14,19 +14,32 @@
 //
 // What is lost: one person's success no longer un-sticks a shared address for
 // everybody behind it. LOGIN_IP_MAX is doubled to make up for that.
-import { countHits, forgiveHits, recordHit, clearRateLimit, peekRateLimit } from './rate-limit';
+//
+// The attempt is counted BEFORE the password is checked (reserveLoginAttempt)
+// and given back if the password was right. The check used to come first and
+// the count after the database read and bcrypt, so a burst of parallel
+// requests from one address all passed the check before any was counted.
+import { countHits, forgiveHits, recordHit, clearRateLimit, hitRateLimit } from './rate-limit';
 import { LOGIN_IP_MAX, LOGIN_IP_WINDOW_MS, loginIpKey, loginPairKey } from './abuse-guard';
 
-/** Seconds until this IP may try again, or 0. */
-export function ipHeldFor(ip: string): number {
-  return peekRateLimit(loginIpKey(ip), LOGIN_IP_MAX, LOGIN_IP_WINDOW_MS);
+/** Takes one slot of this IP's budget. False = the budget is used up: refuse
+    the attempt without looking at the password. No await inside, so parallel
+    requests cannot overshoot the cap. */
+export function reserveLoginAttempt(ip: string): boolean {
+  return hitRateLimit(loginIpKey(ip), LOGIN_IP_MAX, LOGIN_IP_WINDOW_MS) === 0;
 }
 
-/** One failed (or refused) attempt from `ip` aimed at `target` — a user id,
-    or the ghost key of an email that has no account. */
+/** The reserved attempt failed (or was refused by the account tier). `target`
+    is the user id aimed at, or the ghost key of an email with no account. The
+    IP slot is already taken; this notes whom it was aimed at. */
 export function recordLoginFailure(ip: string, target: string): void {
-  recordHit(loginIpKey(ip), LOGIN_IP_WINDOW_MS);
   recordHit(loginPairKey(ip, target), LOGIN_IP_WINDOW_MS);
+}
+
+/** The reserved attempt was not a wrong guess (right password, including the
+    right password of a blocked account): give the slot back. */
+export function releaseLoginAttempt(ip: string): void {
+  forgiveHits(loginIpKey(ip), 1);
 }
 
 /** `userId` has just proved itself from `ip`: forget the failures this IP

@@ -3,7 +3,7 @@ import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { prisma } from './prisma';
 import { hitRateLimit } from './rate-limit';
-import { ipHeldFor, recordLoginFailure, forgiveLoginFailures } from './login-throttle';
+import { reserveLoginAttempt, recordLoginFailure, releaseLoginAttempt, forgiveLoginFailures } from './login-throttle';
 import { AUTH_LOGIN, AUTH_LOGIN_FAILED, loginDetail, loginFailedDetail, loginUa } from './auth-audit';
 import { sendAdminTelegram, adminSignInAlert, adminLoginThrottleAlert, adminBurstAlert } from './telegram';
 import {
@@ -211,10 +211,13 @@ export const authOptions: NextAuthOptions = {
         const throttled = ip !== 'unknown'; // only throttle when we have a real client IP
 
         // Over the per-IP cap → reject before the DB read + bcrypt (cheap to
-        // shed a flood). This can only affect a single client IP (real, per the
-        // XFF logs). Thrown message surfaces to the login page (res.error) so
-        // a throttled user knows to wait.
-        if (throttled && ipHeldFor(ip)) {
+        // shed a flood). The slot is taken here, before the first await, and
+        // given back below if the password turns out right — so a parallel
+        // burst cannot get more guesses checked than the cap. This can only
+        // affect a single client IP (real, per the XFF logs). Thrown message
+        // surfaces to the login page (res.error) so a throttled user knows to
+        // wait.
+        if (throttled && !reserveLoginAttempt(ip)) {
           throw new Error('Too many sign-in attempts. Please wait a few minutes and try again.');
         }
 
@@ -249,13 +252,14 @@ export const authOptions: NextAuthOptions = {
           return null;
         }
         // Correct password but blocked account: not a brute-force signal — deny
-        // without touching the throttle.
+        // and give the slot back.
         if (user.status === 'BLOCKED') {
+          if (throttled) releaseLoginAttempt(ip);
           void audit(AUTH_LOGIN_FAILED, null, user.id, loginFailedDetail({ ip, ua, reason: 'blocked', email }));
           return null;
         }
 
-        if (throttled) forgiveLoginFailures(ip, user.id); // this account's own mistypes only (ACC-03)
+        if (throttled) { releaseLoginAttempt(ip); forgiveLoginFailures(ip, user.id); } // this account's own mistypes only (ACC-03)
         void audit(AUTH_LOGIN, user.id, user.id, loginDetail({ ip, ua, role: user.role }));
         if (isAdminRole(user.role)) {
           // Real-time copy for the owner (Railway incident 2026-10-21 follow-up):

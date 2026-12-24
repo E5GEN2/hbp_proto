@@ -1,5 +1,5 @@
 'use client';
-import { useState, useTransition } from 'react';
+import { useState, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
@@ -7,7 +7,7 @@ import { ConfirmAction } from '@/components/ui/ConfirmAction';
 import { RELEASE_PROXY_COPY } from '@/lib/proxy-copy';
 import { fmtAdminStamp } from '@/lib/date';
 import { bulkProxyAction } from '@/lib/ui-actions/admin-actions';
-import { proxyBulkEligible, proxyBulkSummary, PROXY_BULK_DELETE_PHRASE, PROXY_BULK_MAX, type ProxyBulkKind, type ProxyBulkResult } from '@/lib/proxy-bulk';
+import { proxyBulkEligible, proxyBulkSummary, PROXY_BULK_DELETE_PHRASE, proxyBulkChunks, type ProxyBulkKind, type ProxyBulkResult } from '@/lib/proxy-bulk';
 import { ReplaceProxyModal } from './modals/ReplaceProxyModal';
 
 type Row = {
@@ -56,7 +56,6 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
   // The last bulk run, kept on screen until dismissed: a toast is gone in a
   // few seconds, and the admin must be able to read which rows were refused.
   const [last, setLast] = useState<null | { kind: ProxyBulkKind; result: ProxyBulkResult }>(null);
-  const [pending, start] = useTransition();
 
   function toggle(id: string) {
     setSelected(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
@@ -91,38 +90,65 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
   // required-reason rule.
   const [replaceOpen, setReplaceOpen] = useState(false);
 
-  // One server call for the whole set; the server runs the rows one by one,
-  // each in its own transaction, and reports every refusal with its reason.
+  // One run = the eligible rows in chunks, one short server call per chunk;
+  // the server runs each row in its own transaction and reports every refusal
+  // with its reason. `busy` locks the bar and the checkboxes for the whole
+  // run — a dialog closes as soon as the run starts, so without the lock the
+  // same rows could be sent twice. The run never throws: a call that fails as
+  // a whole (session expired, network) lands in the result panel with the rows
+  // it did not reach, so the report of the earlier chunks is not lost.
+  const [busy, setBusy] = useState<null | { done: number; total: number }>(null);
+  const busyRef = useRef(false);
   async function run(kind: ProxyBulkKind, reason?: string) {
     const ids = eligible(kind).map(p => p.id);
-    if (ids.length === 0) return;
-    const result = await bulkProxyAction(kind, ids, reason);
-    setLast({ kind, result });
-    toast(proxyBulkSummary(kind, result), '', result.failed.length ? 'warning' : 'success');
-    clear();
-    router.refresh();
+    if (ids.length === 0 || busyRef.current) return;
+    busyRef.current = true;
+    setBusy({ done: 0, total: ids.length });
+    const result: ProxyBulkResult = { ok: [], failed: [] };
+    const chunks = proxyBulkChunks(ids);
+    try {
+      for (let i = 0; i < chunks.length; i++) {
+        try {
+          const r = await bulkProxyAction(kind, chunks[i], reason);
+          result.ok.push(...r.ok); result.failed.push(...r.failed);
+        } catch (e: any) {
+          const why = e?.message || 'Request failed';
+          for (const id of chunks[i]) result.failed.push({ id, error: `${why} — outcome not confirmed, check this proxy` });
+          for (const id of chunks.slice(i + 1).flat()) result.failed.push({ id, error: 'Not attempted — the run stopped before this proxy' });
+          break;
+        }
+        setBusy({ done: result.ok.length + result.failed.length, total: ids.length });
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+      setLast({ kind, result });
+      toast(proxyBulkSummary(kind, result), '', result.failed.length ? 'warning' : 'success');
+      clear();
+      router.refresh();
+    }
   }
-  function runNow(kind: ProxyBulkKind) {
-    start(async () => {
-      try { await run(kind); } catch (e: any) { toast('Bulk action failed', e?.message ?? '', 'danger'); }
-    });
-  }
+  const locked = !!busy;
+  // Dialogs: start the run and let the dialog close at once; progress shows in
+  // the bar. (Awaiting here would keep the run inside the dialog, which can be
+  // dismissed with Esc while the bar stays clickable.)
+  const begin = (kind: ProxyBulkKind, reason?: string) => { void run(kind, reason); };
   const maintAttached = eligible('maintenanceOn').filter(p => !!p.currentOrderId).length;
 
   return (
     <>
       <div className={`bulk-bar ${!historyMode && sel.length > 0 ? 'visible' : ''}`}>
-        <span className="bulk-count">{sel.length} selected</span>
+        <span className="bulk-count">{busy ? `Working… ${busy.done}/${busy.total}` : `${sel.length} selected`}</span>
         <div className="bulk-actions" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          {n('returnToPool') > 0 && <button className="btn sm primary" disabled={pending} onClick={() => runNow('returnToPool')}>{lbl('Return to pool', 'returnToPool')}</button>}
-          {n('markHealthy') > 0 && <button className="btn sm primary" disabled={pending} onClick={() => runNow('markHealthy')}>{lbl('Mark healthy', 'markHealthy')}</button>}
-          {n('maintenanceOff') > 0 && <button className="btn sm primary" disabled={pending} onClick={() => runNow('maintenanceOff')}>{lbl('End maintenance', 'maintenanceOff')}</button>}
-          {canReplace && <button className="btn sm primary" disabled={pending} onClick={() => setReplaceOpen(true)}>Replace</button>}
-          {n('maintenanceOn') > 0 && <button className="btn sm" disabled={pending} onClick={() => setConfirm('maintenanceOn')}>{lbl('Maintenance', 'maintenanceOn')}</button>}
-          {n('release') > 0 && <button className="btn sm" disabled={pending} onClick={() => setConfirm('release')}>{lbl('Release', 'release')}</button>}
-          {n('markFaulty') > 0 && <button className="btn sm danger" disabled={pending} onClick={() => setConfirm('markFaulty')}>{lbl('Mark faulty', 'markFaulty')}</button>}
-          {n('delete') > 0 && <button className="btn sm danger" disabled={pending} onClick={() => setConfirm('delete')}>{lbl('Delete', 'delete')}</button>}
-          <button className="btn sm" onClick={clear}>Clear</button>
+          {n('returnToPool') > 0 && <button className="btn sm primary" disabled={locked} onClick={() => begin('returnToPool')}>{lbl('Return to pool', 'returnToPool')}</button>}
+          {n('markHealthy') > 0 && <button className="btn sm primary" disabled={locked} onClick={() => begin('markHealthy')}>{lbl('Mark healthy', 'markHealthy')}</button>}
+          {n('maintenanceOff') > 0 && <button className="btn sm primary" disabled={locked} onClick={() => begin('maintenanceOff')}>{lbl('End maintenance', 'maintenanceOff')}</button>}
+          {canReplace && <button className="btn sm primary" disabled={locked} onClick={() => setReplaceOpen(true)}>Replace</button>}
+          {n('maintenanceOn') > 0 && <button className="btn sm" disabled={locked} onClick={() => setConfirm('maintenanceOn')}>{lbl('Maintenance', 'maintenanceOn')}</button>}
+          {n('release') > 0 && <button className="btn sm" disabled={locked} onClick={() => setConfirm('release')}>{lbl('Release', 'release')}</button>}
+          {n('markFaulty') > 0 && <button className="btn sm danger" disabled={locked} onClick={() => setConfirm('markFaulty')}>{lbl('Mark faulty', 'markFaulty')}</button>}
+          {n('delete') > 0 && <button className="btn sm danger" disabled={locked} onClick={() => setConfirm('delete')}>{lbl('Delete', 'delete')}</button>}
+          <button className="btn sm" disabled={locked} onClick={clear}>Clear</button>
         </div>
       </div>
 
@@ -166,7 +192,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
           </colgroup>
           <thead><tr>
             <th className="col-chk">{!historyMode && proxies.length > 0 && (
-              <span className={`chk ${allOnPage ? 'checked' : ''}`} role="checkbox" aria-checked={allOnPage} aria-label="Select all proxies on this page" title="Select all on this page" onClick={toggleAll} />
+              <span className={`chk ${allOnPage ? 'checked' : ''}`} role="checkbox" aria-checked={allOnPage} aria-label="Select all proxies on this page" title="Select all on this page" onClick={locked ? undefined : toggleAll} />
             )}</th>
             <th className="col-id">Proxy ID</th>
             <th className="col-id">Assigned to</th>
@@ -188,7 +214,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                 <tr key={p.id} style={selected.has(p.id) ? { background: 'var(--accent-subtle)' } : undefined}>
                   {/* History is read-only: bulk actions target the proxy's LIVE
                       assignment, which may belong to another client by now. */}
-                  <td className="col-chk">{!historyMode && <span className={`chk ${selected.has(p.id) ? 'checked' : ''}`} onClick={() => toggle(p.id)} />}</td>
+                  <td className="col-chk">{!historyMode && <span className={`chk ${selected.has(p.id) ? 'checked' : ''}`} onClick={locked ? undefined : () => toggle(p.id)} />}</td>
                   <td className="col-id"><Link href={`/admin/proxies/${p.id}`} className="td-link">{p.id}</Link></td>
                   <td className="col-id">{p.currentOrderId ? <Link href={`/admin/orders/${p.currentOrderId}`} className="td-link">{p.currentOrderId}</Link> : <span className="muted">—</span>}</td>
                   <td className="col-text muted">{p.carrier} · {p.region}</td>
@@ -214,7 +240,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
         message={RELEASE_PROXY_COPY.bulk + skipped('release')}
         impact={RELEASE_PROXY_COPY.impact}
         confirmLabel="Release" confirmTone="danger"
-        onConfirm={async () => { await run('release'); }}
+        onConfirm={async () => begin('release')}
       />
       <ConfirmAction
         open={confirm === 'markFaulty'} onClose={() => setConfirm(null)}
@@ -222,7 +248,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
         message={'Flags the selected proxies as faulty so they stop being assigned.' + skipped('markFaulty')}
         impact={['Status → FAULTY', 'Removed from the available pool', 'A proxy that serves an order stays attached; its client is told and the order is flagged as short of proxies', 'Action is logged with the operator']}
         requireReason confirmLabel="Mark faulty" confirmTone="danger"
-        onConfirm={async ({ reason }) => { await run('markFaulty', reason); }}
+        onConfirm={async ({ reason }) => begin('markFaulty', reason)}
       />
       <ConfirmAction
         open={confirm === 'maintenanceOn'} onClose={() => setConfirm(null)}
@@ -231,12 +257,12 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
         impact={[
           'Status → MAINTENANCE',
           maintAttached > 0
-            ? `${maintAttached} of them ${maintAttached === 1 ? 'serves' : 'serve'} an order: the assignment stays and the client is told service may be interrupted`
+            ? `${maintAttached} of them ${maintAttached === 1 ? 'serves' : 'serve'} an order: the assignment stays and the client is told service may be interrupted (no notice for an order that is suspended)`
             : 'None of them serves an order — no client is notified',
           'Not eligible for new assignments while in maintenance',
         ]}
         confirmLabel="Start maintenance"
-        onConfirm={async () => { await run('maintenanceOn'); }}
+        onConfirm={async () => begin('maintenanceOn')}
       />
       <ConfirmAction
         open={confirm === 'delete'} onClose={() => setConfirm(null)}
@@ -252,7 +278,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
         ]}
         requireReason requiredPhrase={PROXY_BULK_DELETE_PHRASE}
         confirmLabel={`Delete ${n('delete')} ${noun(n('delete'))}`} confirmTone="danger"
-        onConfirm={async ({ reason }) => { await run('delete', reason); }}
+        onConfirm={async ({ reason }) => begin('delete', reason)}
       />
       {one && one.currentOrderId && (
         <ReplaceProxyModal

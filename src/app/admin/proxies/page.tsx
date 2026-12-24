@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { FilterBar } from '@/components/admin/FilterBar';
@@ -102,6 +102,15 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
 
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(searchParams)) if (v) sp.set(k, v);
+
+  // A page past the end (a bulk action emptied the last page, or an old link)
+  // goes to the last page that exists instead of an empty table with no way back.
+  const lastPage = Math.max(1, Math.ceil(total / PER_PAGE));
+  if (page > lastPage) {
+    const r = new URLSearchParams(sp);
+    if (lastPage > 1) r.set('page', String(lastPage)); else r.delete('page');
+    redirect(`/admin/proxies${r.toString() ? `?${r.toString()}` : ''}`);
+  }
 
   function tabLink(params: Record<string, string | null>, label: string, count: number, active: boolean, emphasis = false) {
     const tsp = new URLSearchParams(sp);

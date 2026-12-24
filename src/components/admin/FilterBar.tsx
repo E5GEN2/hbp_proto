@@ -25,6 +25,10 @@ export function FilterBar({
 
   // Debounce search
   useEffect(() => {
+    // Nothing to apply when the box already matches the URL. Without this the
+    // effect also fired on mount and dropped ?page=, so opening or reloading
+    // page N of a list jumped back to page 1.
+    if (search === (params.get('q') ?? '')) return;
     const t = setTimeout(() => {
       const sp = new URLSearchParams(params.toString());
       if (search) sp.set('q', search); else sp.delete('q');

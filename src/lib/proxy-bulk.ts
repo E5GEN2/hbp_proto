@@ -14,6 +14,14 @@ export type ProxyBulkKind = (typeof PROXY_BULK_KINDS)[number];
 
 /** Rows one bulk call may carry (the list shows at most 100 per page). */
 export const PROXY_BULK_MAX = 100;
+/** Rows the browser sends per server call. A full page goes as several short
+    requests: a dropped request loses the report of one chunk, not of the run. */
+export const PROXY_BULK_CHUNK = 20;
+export function proxyBulkChunks(ids: string[], size = PROXY_BULK_CHUNK): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
+  return out;
+}
 /** Page sizes the Proxies list offers. */
 export const PROXY_PAGE_SIZES = [12, 50, 100] as const;
 export function proxyPageSize(raw: string | undefined): number {
@@ -66,5 +74,5 @@ export function checkProxyBulkInput(kind: unknown, ids: unknown, reason: unknown
 /** One line for the toast / result panel. */
 export function proxyBulkSummary(kind: ProxyBulkKind, r: ProxyBulkResult): string {
   const total = r.ok.length + r.failed.length;
-  return `${PROXY_BULK_DONE[kind]} · ${r.ok.length}/${total} done${r.failed.length ? ` · ${r.failed.length} failed` : ''}`;
+  return `${PROXY_BULK_DONE[kind]} · ${r.ok.length}/${total} done${r.failed.length ? ` · ${r.failed.length} not done` : ''}`;
 }

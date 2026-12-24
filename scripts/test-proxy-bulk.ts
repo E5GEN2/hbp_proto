@@ -2,7 +2,7 @@
 // buy (audit PUR-03) and the checkout auto-renew preset (audit PUR-02).
 import {
   PROXY_BULK_KINDS, PROXY_BULK_MAX, proxyBulkEligible, checkProxyBulkInput, proxyBulkSummary, proxyPageSize,
-  PROXY_BULK_NEEDS_REASON, type ProxyBulkKind,
+  PROXY_BULK_NEEDS_REASON, proxyBulkChunks, type ProxyBulkKind,
 } from '../src/lib/proxy-bulk';
 import { planOpenToClients, autoExtendChoiceFromUrl } from '../src/lib/checkout-policy';
 
@@ -47,7 +47,13 @@ eq('release needs no reason', checkProxyBulkInput('release', ['PXY-1'], undefine
 eq('reason is capped', checkProxyBulkInput('delete', ['PXY-1'], 'x'.repeat(900)).reason.length, 500);
 
 eq('summary, all done', proxyBulkSummary('delete', { ok: ['a', 'b'], failed: [] }), 'Deleted · 2/2 done');
-eq('summary, some refused', proxyBulkSummary('release', { ok: ['a'], failed: [{ id: 'b', error: 'x' }] }), 'Released · 1/2 done · 1 failed');
+eq('summary, some refused', proxyBulkSummary('release', { ok: ['a'], failed: [{ id: 'b', error: 'x' }] }), 'Released · 1/2 done · 1 not done');
+
+const hundred = Array.from({ length: 100 }, (_, i) => `PXY-${i}`);
+eq('chunks: 100 rows → 5 calls of 20', proxyBulkChunks(hundred).map(c => c.length), [20, 20, 20, 20, 20]);
+eq('chunks: 41 rows → 20, 20, 1', proxyBulkChunks(hundred.slice(0, 41)).map(c => c.length), [20, 20, 1]);
+eq('chunks: keep every id once, in order', proxyBulkChunks(hundred).flat(), hundred);
+eq('chunks: empty', proxyBulkChunks([]), []);
 
 eq('page size: default, allowed, junk', [proxyPageSize(undefined), proxyPageSize('50'), proxyPageSize('100'), proxyPageSize('1000'), proxyPageSize('abc'), proxyPageSize('-5')], [12, 50, 100, 12, 12, 12]);
 

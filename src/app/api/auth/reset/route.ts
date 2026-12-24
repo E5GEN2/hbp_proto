@@ -5,8 +5,8 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { passwordPolicyError } from '@/lib/password-policy';
 import { sendEmail, passwordChangedEmail } from '@/lib/email';
-import { clientIp } from '@/lib/rate-limit';
-import { resetDetail } from '@/lib/abuse-guard';
+import { clientIp, clearRateLimit } from '@/lib/rate-limit';
+import { loginAccountKey, loginIpKey, resetDetail } from '@/lib/abuse-guard';
 
 const Schema = z.object({
   token: z.string().min(20).max(200),
@@ -37,6 +37,7 @@ export async function POST(req: Request) {
     );
   }
 
+  const ip = clientIp(req);
   const passwordHash = await bcrypt.hash(password, 10);
   await prisma.$transaction([
     prisma.user.update({ where: { id: row.userId }, data: { passwordHash } }),
@@ -48,7 +49,7 @@ export async function POST(req: Request) {
         actorId: row.userId, action: 'AUTH.PASSWORD_RESET', objectType: 'AUTH', objectId: row.userId,
         // The address is recorded so the account's sign-in limit treats it as
         // known: whoever completed the reset may sign in from here at once.
-        detail: resetDetail(clientIp(req)),
+        detail: resetDetail(ip),
       },
     }),
   ]);
@@ -56,6 +57,12 @@ export async function POST(req: Request) {
   // Same security notice the logged-in change-password path sends (P1-4):
   // a hijacked reset link must not complete an account takeover silently.
   // Best-effort — the reset itself already committed.
+  // The reset proved the mailbox. Whoever completed it must be able to sign
+  // in now: drop the failures this address collected while the account was
+  // held, and the account's short-term attempt count.
+  clearRateLimit(loginIpKey(ip));
+  clearRateLimit(loginAccountKey(row.user.email));
+
   await sendEmail({ to: row.user.email, ...passwordChangedEmail() });
 
   return NextResponse.json({ ok: true });

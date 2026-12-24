@@ -16,6 +16,7 @@ import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
 import { heldPastGrace } from './renewal-charge';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
+import { maskEmail } from './auth-audit';
 
 /**
  * The system's only time-driven job (audit B-1). Idempotent — safe to run at any
@@ -699,32 +700,53 @@ export async function runSweep(): Promise<SweepResult> {
 
     // ── 6. Remove accounts whose email was never confirmed ─────────────────
     //   Such an account cannot open the portal, order or pay; it only fills
-    //   the Clients list (probe of 2026-12-13 left 19 of them). The filter is
-    //   repeated inside the DELETE, so an account that confirms its email or
-    //   gains a row between the read and the delete is left alone — and the
-    //   RESTRICT foreign keys on orders, payments, invoices and the ledger
-    //   would refuse the delete anyway. AUTH log rows stay (actor set NULL).
+    //   the Clients list (probe of 2026-12-13 left 19 of them). Left alone:
+    //     • anything an admin touched — blocked, risk-flagged, noted, given a
+    //       tier, discount or grace override (a purge must not undo a block:
+    //       the same email could then simply register again);
+    //     • an account with a verification code still valid — its owner is in
+    //       the middle of confirming;
+    //     • an account with a linked Telegram chat.
+    //   The filter is repeated inside the DELETE, so an account that confirms
+    //   its email or gains a row between the read and the delete is left
+    //   alone — and the RESTRICT foreign keys on orders, payments, invoices
+    //   and the ledger would refuse the delete anyway. The account's AUTH log
+    //   rows stay (actor set NULL); one CLIENT.DELETE row per account is
+    //   written in the same transaction as its delete.
     await guard('6 purge unverified accounts', null, async () => {
       const stale = {
         role: 'CLIENT' as const, emailVerifiedAt: null, balance: 0,
+        status: 'ACTIVE' as const, risk: 'NONE' as const, riskNote: null, blockedAt: null,
+        tier: 'STANDARD' as const, clientDiscountPct: null, graceHoursOverride: null, telegramChatId: null,
         createdAt: { lt: new Date(now - UNVERIFIED_ACCOUNT_TTL_DAYS * 86_400_000) },
+        emailVerificationTokens: { none: { expiresAt: { gt: new Date(now) } } },
         orders: { none: {} }, payments: { none: {} }, invoices: { none: {} }, balanceLedger: { none: {} },
-        tickets: { none: {} }, ticketReplies: { none: {} }, entityNotes: { none: {} }, proxyWhitelistEntries: { none: {} },
+        tickets: { none: {} }, ticketReplies: { none: {} }, proxyWhitelistEntries: { none: {} },
       };
-      const rows = await prisma.user.findMany({ where: stale, select: { id: true }, orderBy: { createdAt: 'asc' }, take: UNVERIFIED_PURGE_BATCH });
+      const rows = await prisma.user.findMany({
+        where: stale, select: { id: true, email: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: UNVERIFIED_PURGE_BATCH,
+      });
       if (!rows.length) return;
-      const gone: string[] = [];
-      // Row by row under its own guard: one refused delete must not stop the
-      // rest, nor lose the log row for the accounts already removed.
-      for (const { id } of rows) {
-        await guard('6 purge unverified accounts', id, async () => {
-          const res = await prisma.user.deleteMany({ where: { ...stale, id } });
-          if (res.count) gone.push(id);
+      // Admin notes ABOUT a client are keyed by a plain objectId, not a
+      // relation, so they are looked up apart.
+      const noted = new Set((await prisma.entityNote.findMany({
+        where: { objectType: 'CLIENT', objectId: { in: rows.map(r => r.id) } }, select: { objectId: true },
+      })).map(n => n.objectId));
+      // Row by row under its own guard: one refused delete must not stop the rest.
+      for (const u of rows) {
+        if (noted.has(u.id)) continue;
+        await guard('6 purge unverified accounts', u.id, async () => {
+          const done = await prisma.$transaction(async tx => {
+            const res = await tx.user.deleteMany({ where: { ...stale, id: u.id } });
+            if (!res.count) return false;
+            await tx.log.create({
+              data: { actorId: null, action: 'CLIENT.DELETE', objectType: 'CLIENT', objectId: u.id, detail: purgeDetail({ maskedEmail: maskEmail(u.email), createdAt: u.createdAt }) },
+            });
+            return true;
+          });
+          if (done) purgedAccounts++;
         });
       }
-      if (!gone.length) return;
-      purgedAccounts = gone.length;
-      await prisma.log.create({ data: { actorId: null, action: 'CLIENT.DELETE', objectType: 'CLIENT', objectId: null, detail: purgeDetail(gone) } });
     });
 
     return {

@@ -2,9 +2,10 @@
 // runner in the repo). Run: pnpm exec tsx scripts/test-abuse-guard.ts
 import {
   BurstMeter, LOGIN_ACCT_DAY_MAX, LOGIN_ACCT_MAX, RESET_DETAIL_PREFIX, UNVERIFIED_ACCOUNT_TTL_DAYS,
-  isUndeliverableEmail, knownIpPrefix, purgeDetail, resetDetail, throttleMessage, throttleWhy, throttledDetail,
+  isUndeliverableEmail, knownIpPrefix, loginAccountKey, loginIpKey, normalizeIp, purgeDetail, resetDetail,
+  throttleMessage, throttleWhy, throttledDetail,
 } from '../src/lib/abuse-guard';
-import { loginDetail } from '../src/lib/auth-audit';
+import { loginDetail, maskEmail } from '../src/lib/auth-audit';
 import { adminBurstAlert, adminLoginThrottleAlert } from '../src/lib/telegram';
 import { hitRateLimit } from '../src/lib/rate-limit';
 
@@ -45,18 +46,41 @@ eq('ipv6 /64 matches another host in the same network', v6.startsWith(`Signed in
 eq('ipv6 /64 does not match the next network', loginDetail({ ip: '2a01:cb00:1:20:9999:8888:7777:6666', ua: '', role: 'CLIENT' })
   .startsWith(`Signed in from ${knownIpPrefix('2a01:cb00:1:2:aaaa:bbbb:cccc:dddd')}`), false);
 
-// ── resetDetail: the reset row carries the address isKnownIp() looks for ──
-eq('reset row with an address', resetDetail('73.12.4.9'), 'Password reset via email link from 73.12.4.9');
+// ── resetDetail: the REAL row must be found by the REAL pattern ──────────
+// (review A-1: the first version wrote the address with nothing after it, so
+// the IPv4 pattern, which ends with a space, never matched.)
+const known = (rowIp: string, askIp: string) => {
+  const prefix = knownIpPrefix(askIp);
+  return prefix !== null && resetDetail(rowIp).startsWith(`${RESET_DETAIL_PREFIX} from ${prefix}`);
+};
+eq('reset row with an address', resetDetail('73.12.4.9'), 'Password reset via email link from 73.12.4.9 · this address may sign in');
 eq('reset row without an address keeps the old text', resetDetail('unknown'), RESET_DETAIL_PREFIX);
-eq('reset row is found by the prefix', resetDetail('73.12.4.9 ').startsWith(RESET_DETAIL_PREFIX), true);
-eq('reset row matches the known-IP pattern', (resetDetail('73.12.4.9') + ' ').startsWith(`${RESET_DETAIL_PREFIX} from ${knownIpPrefix('73.12.4.9')}`), true);
+eq('reset from an IPv4 address makes that address known', known('73.12.4.9', '73.12.4.9'), true);
+eq('…and not a longer one', known('73.12.4.9', '73.12.4.90'), false);
+eq('…and not a shorter one', known('73.12.4.90', '73.12.4.9'), false);
+eq('reset from a full IPv6 address makes its /64 known', known('2a01:cb00:1:2:aaaa:bbbb:cccc:dddd', '2a01:cb00:1:2:1:2:3:4'), true);
+eq('reset from a compressed IPv6 address makes that address known', known('2a01:cb00:1:2::5', '2a01:cb00:1:2::5'), true);
+eq('upper-case address from the edge still matches', known('2A01:CB00:1:2:AAAA:BBBB:CCCC:DDDD', '2a01:cb00:1:2:aaaa:bbbb:cccc:dddd'), true);
+eq('an unreadable address is never known', known('unknown', 'unknown'), false);
+eq('normalizeIp', normalizeIp('  2A01:CB00::1 '), '2a01:cb00::1');
+eq('normalizeIp: missing', normalizeIp(undefined), '');
+
+// ── bucket keys ───────────────────────────────────────────────────────────
+eq('ip key: IPv4 is the address', loginIpKey('73.12.4.9'), 'login:ip:73.12.4.9');
+eq('ip key: IPv6 hosts of one /64 share a bucket', loginIpKey('2a01:cb00:1:2:aaaa:bbbb:cccc:dddd'), loginIpKey('2A01:CB00:1:2:1:2:3:4'));
+eq('ip key: another /64 is another bucket', loginIpKey('2a01:cb00:1:3:aaaa:bbbb:cccc:dddd') === loginIpKey('2a01:cb00:1:2:1:2:3:4'), false);
+eq('ip key: unreadable address', loginIpKey(''), 'login:ip:unknown');
+eq('account key ignores case and space', loginAccountKey(' Client@Gmail.com '), 'login:acct:client@gmail.com');
+eq('account key is bounded', loginAccountKey('a'.repeat(5000) + '@x.io').length <= 265, true);
 
 // ── throttle texts ────────────────────────────────────────────────────────
 eq('burst reason', throttleWhy('burst'), `More than ${LOGIN_ACCT_MAX} attempts in 15 minutes`);
 eq('daily reason', throttleWhy('daily'), `${LOGIN_ACCT_DAY_MAX} wrong passwords in 24 hours`);
 eq('log row', throttledDetail({ ip: '1.2.3.4', tier: 'burst', ua: 'curl/7.88.1' }),
   'Sign-in refused from 1.2.3.4 · more than 10 attempts in 15 minutes · new addresses are held, known ones still sign in · curl/7.88.1');
-eq('the visitor is told the way out', throttleMessage().includes('reset your password'), true);
+eq('burst hold: wait or reset', throttleMessage('burst').includes('Wait 15 minutes, or reset your password'), true);
+eq('daily hold: no promise that waiting 15 minutes helps', throttleMessage('daily').includes('15 minutes'), false);
+eq('daily hold: the way out is the reset', throttleMessage('daily').includes('Reset your password'), true);
 
 // ── the in-memory account tier: the 11th attempt is refused, whatever the IP ─
 const key = `login:acct:test-${process.pid}`;
@@ -96,17 +120,28 @@ const T0 = 1_000_000;
 }
 
 // ── log + ops texts ───────────────────────────────────────────────────────
-eq('purge row, one account', purgeDetail(['USR-0101']),
-  `Sweep removed 1 account whose email was not confirmed within ${UNVERIFIED_ACCOUNT_TTL_DAYS} days (no orders, payments or balance): USR-0101`);
-const many = Array.from({ length: 25 }, (_, i) => `USR-${1000 + i}`);
-eq('purge row caps the id list', purgeDetail(many).endsWith('USR-1019 and 5 more'), true);
-eq('purge row counts all', purgeDetail(many).startsWith('Sweep removed 25 accounts'), true);
+eq('purge row', purgeDetail({ maskedEmail: maskEmail('rl1@gmail.com'), createdAt: new Date('2026-12-13T18:57:24Z') }),
+  `Removed by sweep — email r***@gmail.com was not confirmed within ${UNVERIFIED_ACCOUNT_TTL_DAYS} days of sign-up on 2026-12-13 (no orders, payments, balance or admin changes)`);
 const t = adminLoginThrottleAlert({ userId: 'ADM-001', name: '<b>x</b>', role: 'ADMIN_SUPER', ip: '1.2.3.4', why: throttleWhy('daily'), adminUrl: 'https://x/admin/logs?type=auth' });
 eq('throttle alert escapes the name', t.includes('&lt;b&gt;x&lt;/b&gt; (ADM-001)'), true);
 eq('throttle alert names the reason', t.includes('30 wrong passwords in 24 hours.'), true);
-eq('sign-up burst alert', adminBurstAlert({ kind: 'signup', count: 6, minutes: 10, adminUrl: 'u' }).split('\n')[0], '🚨 <b>6 new accounts in 10 minutes</b>');
-eq('failed sign-in burst alert', adminBurstAlert({ kind: 'login_failed', count: 30, minutes: 10, adminUrl: 'u' }).split('\n')[0], '🚨 <b>30 failed sign-ins in 10 minutes</b>');
-eq('cap alert says visitors are refused', adminBurstAlert({ kind: 'signup_capped', count: 1, minutes: 10, adminUrl: 'u' }).includes('Real visitors see'), true);
+eq('sign-up burst alert', adminBurstAlert({ kind: 'signup', count: 6, window: '10 minutes', adminUrl: 'u' }).split('\n')[0], '🚨 <b>6 new accounts in 10 minutes</b>');
+eq('failed sign-in burst alert', adminBurstAlert({ kind: 'login_failed', count: 30, window: '10 minutes', adminUrl: 'u' }).split('\n')[0], '🚨 <b>30 failed sign-ins in 10 minutes</b>');
+eq('cap alert says visitors are refused', adminBurstAlert({ kind: 'signup_capped', count: 1, window: '10 minutes', adminUrl: 'u' }).includes('Real visitors see'), true);
+eq('slow sign-up alert', adminBurstAlert({ kind: 'signup', count: 12, window: '24 hours', adminUrl: 'u' }).split('\n')[0], '🚨 <b>12 new accounts in 24 hours</b>');
+eq('digest alert', adminBurstAlert({ kind: 'accounts_throttled', count: 5, window: '1 hour', adminUrl: 'u' }).split('\n')[0], '🚨 <b>Password guessing on more than 5 accounts in 1 hour</b>');
+{
+  // Slow meter: 5 per 10 minutes never trips the fast one, the 12th of the day trips the slow one.
+  const fast = new BurstMeter(6, 600_000), slow = new BurstMeter(12, 24 * 3_600_000, 6 * 3_600_000);
+  let fastFired = 0, slowAt = 0;
+  for (let w = 0; w < 4; w++) for (let i = 0; i < 5; i++) {
+    const at = T0 + w * 600_000 + i * 1000;
+    if (fast.hit(at)) fastFired++;
+    if (slow.hit(at) && !slowAt) slowAt = w * 5 + i + 1;
+  }
+  eq('paced source stays under the fast meter', fastFired, 0);
+  eq('…and is caught by the slow meter on the 12th account', slowAt, 12);
+}
 
 console.log(`abuse guard: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

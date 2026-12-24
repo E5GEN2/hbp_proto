@@ -7,9 +7,11 @@ import { AUTH_LOGIN, AUTH_LOGIN_FAILED, loginDetail, loginFailedDetail, loginUa 
 import { sendAdminTelegram, adminSignInAlert, adminLoginThrottleAlert, adminBurstAlert } from './telegram';
 import {
   AUTH_LOGIN_THROTTLED, BURST_WINDOW_MS, BurstMeter, KNOWN_IP_MS, LOGIN_ACCT_DAY_MAX, LOGIN_ACCT_DAY_MS,
-  LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS, LOGIN_FAILED_BURST_ALERT, RESET_DETAIL_PREFIX, knownIpPrefix,
+  LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS, LOGIN_FAILED_BURST_ALERT, LOGIN_FAILED_HOUR_ALERT, RESET_DETAIL_PREFIX,
+  THROTTLE_ALERTS_PER_HOUR, knownIpPrefix, loginAccountKey, loginIpKey, normalizeIp,
   throttleMessage, throttleWhy, throttledDetail, type AccountThrottle,
 } from './abuse-guard';
+import { emailEnabled } from './email';
 import { appUrl } from './app-url';
 import type { UserRole } from '@/generated/prisma/enums';
 
@@ -35,14 +37,21 @@ const LOGIN_IP_MAX = 10;
 async function isKnownIp(userId: string, ip: string): Promise<boolean> {
   const prefix = knownIpPrefix(ip);
   if (!prefix) return false;
+  const since = new Date(Date.now() - KNOWN_IP_MS);
+  // A completed reset means somebody else may have had the password, so
+  // sign-ins before it no longer vouch for an address. The reset row itself
+  // does: finishing a reset proves the mailbox, and that address may sign in
+  // at once — the way out for an owner on a new network while the account is
+  // being hammered.
+  const lastReset = await prisma.log.findFirst({
+    where: { objectType: 'AUTH', objectId: userId, action: 'AUTH.PASSWORD_RESET', at: { gte: since } },
+    orderBy: { at: 'desc' }, select: { at: true },
+  });
   const hit = await prisma.log.findFirst({
     where: {
-      objectType: 'AUTH', objectId: userId, at: { gte: new Date(Date.now() - KNOWN_IP_MS) },
+      objectType: 'AUTH', objectId: userId, at: { gte: lastReset?.at ?? since },
       OR: [
         { action: AUTH_LOGIN, detail: { startsWith: `Signed in from ${prefix}` } },
-        // Finishing a password reset proves the mailbox, so that address may
-        // sign in at once — the way out for an owner on a new network while
-        // somebody else is hammering the account.
         { action: 'AUTH.PASSWORD_RESET', detail: { startsWith: `${RESET_DETAIL_PREFIX} from ${prefix}` } },
       ],
     },
@@ -66,10 +75,16 @@ async function wrongPasswords24h(userId: string): Promise<number> {
   return changed ? count(changed.at) : n;
 }
 
-/** null = let the attempt through to the password check. */
-async function accountThrottle(userId: string, ip: string): Promise<AccountThrottle | null> {
+/** null = let the attempt through to the password check. `userId` null = the
+    email is not registered: only the in-memory tier applies, with the same
+    numbers and the same answer, so the limit does not reveal which emails
+    have an account. */
+async function accountThrottle(email: string, userId: string | null, ip: string): Promise<AccountThrottle | null> {
+  // No mail key = no password reset = no way out of a hold. Stay off.
+  if (!emailEnabled()) return null;
   // Recorded BEFORE any await, so parallel requests cannot all slip under it.
-  const burst = hitRateLimit(`login:acct:${userId}`, LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS) > 0;
+  const burst = hitRateLimit(loginAccountKey(email), LOGIN_ACCT_MAX, LOGIN_ACCT_WINDOW_MS) > 0;
+  if (!userId) return burst ? 'burst' : null;
   try {
     const tier: AccountThrottle | null = burst ? 'burst' : (await wrongPasswords24h(userId)) >= LOGIN_ACCT_DAY_MAX ? 'daily' : null;
     if (!tier) return null;
@@ -82,18 +97,46 @@ async function accountThrottle(userId: string, ip: string): Promise<AccountThrot
   }
 }
 
-// One log row + one ops message per account per hour, however long the
-// guessing runs — refused attempts are otherwise not written anywhere, so a
-// flood cannot grow the log table.
-const throttleNotedAt = new Map<string, number>();
+const AUTH_LOG_URL = () => appUrl('/admin/logs?type=auth');
+const HOUR_MS = 3_600_000;
+
+function sendMeterAlert(meter: BurstMeter, kind: 'login_failed' | 'accounts_throttled', count: number, window: string) {
+  const now = Date.now();
+  if (!meter.hit(now)) return;
+  void sendAdminTelegram(adminBurstAlert({ kind, count: count || meter.count, window, adminUrl: AUTH_LOG_URL() }))
+    .then(ok => { if (!ok) meter.undelivered(now); }).catch(() => {});
+}
+
 const failedLogins = new BurstMeter(LOGIN_FAILED_BURST_ALERT, BURST_WINDOW_MS);
+const failedLoginsHour = new BurstMeter(LOGIN_FAILED_HOUR_ALERT, HOUR_MS);
 
 function noteFailedLogin() {
+  sendMeterAlert(failedLogins, 'login_failed', 0, '10 minutes');
+  sendMeterAlert(failedLoginsHour, 'login_failed', 0, '1 hour');
+}
+
+// One log row per held account per hour, however long the guessing runs —
+// refused attempts are otherwise written nowhere, so a flood cannot grow the
+// log table. The ops chat gets the first THROTTLE_ALERTS_PER_HOUR accounts in
+// full and then one digest line.
+const throttleNotedAt = new Map<string, number>();
+const throttledAccounts = new BurstMeter(THROTTLE_ALERTS_PER_HOUR + 1, HOUR_MS);
+
+function noteThrottled(user: { id: string; name: string; role: string }, ip: string, ua: string, tier: AccountThrottle) {
   const now = Date.now();
-  if (!failedLogins.hit(now)) return;
-  void sendAdminTelegram(adminBurstAlert({
-    kind: 'login_failed', count: failedLogins.count, minutes: BURST_WINDOW_MS / 60_000, adminUrl: appUrl('/admin/logs?type=auth'),
-  })).then(ok => { if (!ok) failedLogins.undelivered(now); }).catch(() => {});
+  if (now - (throttleNotedAt.get(user.id) ?? 0) < HOUR_MS) return;
+  if (throttleNotedAt.size > 2_000) {
+    for (const [id, at] of throttleNotedAt) if (now - at >= HOUR_MS) throttleNotedAt.delete(id);
+  }
+  throttleNotedAt.set(user.id, now);
+  void audit(AUTH_LOGIN_THROTTLED, null, user.id, throttledDetail({ ip, tier, ua }));
+  if (hitRateLimit('login:acct-alerts', THROTTLE_ALERTS_PER_HOUR, HOUR_MS) === 0) {
+    void sendAdminTelegram(adminLoginThrottleAlert({
+      userId: user.id, name: user.name, role: user.role, ip, why: throttleWhy(tier), adminUrl: AUTH_LOG_URL(),
+    })).catch(() => {});
+  } else {
+    sendMeterAlert(throttledAccounts, 'accounts_throttled', THROTTLE_ALERTS_PER_HOUR, '1 hour');
+  }
 }
 
 // authorize()'s req.headers is a plain object (not a Fetch Headers), so this
@@ -103,7 +146,7 @@ function loginIp(req: unknown): string {
   const xff = h['x-forwarded-for'] ?? h['X-Forwarded-For'];
   const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
   const real = h['x-real-ip'] ?? h['X-Real-Ip'];
-  return first || (Array.isArray(real) ? real[0] : real) || 'unknown';
+  return normalizeIp(first || (Array.isArray(real) ? real[0] : real)) || 'unknown';
 }
 
 // Best-effort sign-in audit row (AUTH.LOGIN / AUTH.LOGIN_FAILED, see
@@ -158,7 +201,7 @@ export const authOptions: NextAuthOptions = {
         const email = credentials.email.toLowerCase();
         const ip = loginIp(req);
         const throttled = ip !== 'unknown'; // only throttle when we have a real client IP
-        const ipKey = `login:ip:${ip}`;
+        const ipKey = loginIpKey(ip);
 
         // Over the per-IP cap → reject before the DB read + bcrypt (cheap to
         // shed a flood). This can only affect a single client IP (real, per the
@@ -175,20 +218,15 @@ export const authOptions: NextAuthOptions = {
         // Per-account tier — before bcrypt, so a refused guess learns nothing
         // about the password. It applies with or without a client IP: an
         // address we cannot read is simply never "known".
-        const held = user ? await accountThrottle(user.id, ip) : null;
-        if (user && held) {
+        const held = await accountThrottle(email, user?.id ?? null, ip);
+        if (held) {
+          // Counted for the IP like any failure. A password reset completed
+          // from this address clears the bucket (reset route), so the way out
+          // promised in the message is not blocked by it.
           if (throttled) recordHit(ipKey, LOGIN_WINDOW_MS);
           noteFailedLogin();
-          const now = Date.now();
-          if (now - (throttleNotedAt.get(user.id) ?? 0) >= 3_600_000) {
-            throttleNotedAt.set(user.id, now);
-            void audit(AUTH_LOGIN_THROTTLED, null, user.id, throttledDetail({ ip, tier: held, ua }));
-            void sendAdminTelegram(adminLoginThrottleAlert({
-              userId: user.id, name: user.name, role: user.role, ip,
-              why: throttleWhy(held), adminUrl: appUrl('/admin/logs?type=auth'),
-            })).catch(() => {});
-          }
-          throw new Error(throttleMessage());
+          if (user) noteThrottled(user, ip, ua, held);
+          throw new Error(throttleMessage(held));
         }
 
         const ok = user ? await bcrypt.compare(credentials.password, user.passwordHash) : false;

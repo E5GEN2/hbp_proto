@@ -178,18 +178,22 @@ export function adminLoginThrottleAlert(o: {
     missing on 2026-12-13, when 20 accounts were created in 16 minutes from
     20 different addresses and no per-IP limit fired. */
 export function adminBurstAlert(o: {
-  kind: 'signup' | 'login_failed' | 'signup_capped';
+  kind: 'signup' | 'login_failed' | 'signup_capped' | 'accounts_throttled';
   count: number;
-  minutes: number;
+  window: string;          // '10 minutes' | '24 hours' | …
   adminUrl: string;        // absolute link to /admin/logs?type=auth
 }) {
   const head = o.kind === 'signup'
-    ? `${o.count} new accounts in ${o.minutes} minutes`
+    ? `${o.count} new accounts in ${o.window}`
     : o.kind === 'login_failed'
-      ? `${o.count} failed sign-ins in ${o.minutes} minutes`
-      : `Sign-up limit reached — new registrations are refused`;
+      ? `${o.count} failed sign-ins in ${o.window}`
+      : o.kind === 'signup_capped'
+        ? 'Sign-up limit reached — new registrations are refused'
+        : `Password guessing on more than ${o.count} accounts in ${o.window}`;
   const tail = o.kind === 'signup_capped'
-    ? 'The site-wide sign-up limit is full. Real visitors see "Too many attempts" until it frees up.'
-    : 'Normal traffic is a few per day. Check the Auth log for one source or one target.';
+    ? 'The site-wide sign-up limit is full. Real visitors see "Sign-ups are briefly paused" until it frees up.'
+    : o.kind === 'accounts_throttled'
+      ? 'Further per-account messages are muted for an hour. Every held account has an AUTH.LOGIN_THROTTLED row in the Auth log.'
+      : 'Normal traffic is a few per day. Check the Auth log for one source or one target.';
   return [`🚨 <b>${esc(head)}</b>`, tail, esc(o.adminUrl)].join('\n');
 }

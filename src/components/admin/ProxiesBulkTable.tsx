@@ -101,7 +101,8 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
   const busyRef = useRef(false);
   async function run(kind: ProxyBulkKind, reason?: string) {
     const ids = eligible(kind).map(p => p.id);
-    if (ids.length === 0 || busyRef.current) return;
+    if (ids.length === 0) return;
+    if (busyRef.current) { toast('A bulk action is still running', 'Wait for it to finish, then try again.', 'warning'); return; }
     busyRef.current = true;
     setBusy({ done: 0, total: ids.length });
     const result: ProxyBulkResult = { ok: [], failed: [] };
@@ -132,7 +133,10 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
   // Dialogs: start the run and let the dialog close at once; progress shows in
   // the bar. (Awaiting here would keep the run inside the dialog, which can be
   // dismissed with Esc while the bar stays clickable.)
-  const begin = (kind: ProxyBulkKind, reason?: string) => { void run(kind, reason); };
+  // Deferred one tick: a dialog calls this inside its own React transition,
+  // and a state update made there (the lock) would not render until the first
+  // server call returned.
+  const begin = (kind: ProxyBulkKind, reason?: string) => { setTimeout(() => { void run(kind, reason); }, 0); };
   const maintAttached = eligible('maintenanceOn').filter(p => !!p.currentOrderId).length;
 
   return (

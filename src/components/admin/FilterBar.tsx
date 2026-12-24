@@ -1,6 +1,6 @@
 'use client';
 import { FormSelect } from '@/components/ui/FormSelect';
-import { useState, useTransition, useEffect } from 'react';
+import { useState, useTransition, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
 
@@ -22,14 +22,18 @@ export function FilterBar({
   const toast = useToast();
   const [, start] = useTransition();
   const [search, setSearch] = useState(params.get('q') ?? '');
+  // The last value this box asked the URL for (at mount: what the URL has).
+  const appliedSearch = useRef(params.get('q') ?? '');
 
   // Debounce search
   useEffect(() => {
-    // Nothing to apply when the box already matches the URL. Without this the
-    // effect also fired on mount and dropped ?page=, so opening or reloading
-    // page N of a list jumped back to page 1.
-    if (search === (params.get('q') ?? '')) return;
+    // Nothing to apply when the box holds what it last asked for. Without this
+    // the effect also fired on mount and dropped ?page=, so opening or
+    // reloading page N of a list jumped back to page 1. Compared with the last
+    // REQUESTED value, not the URL: the URL lags while a navigation is pending.
+    if (search === appliedSearch.current) return;
     const t = setTimeout(() => {
+      appliedSearch.current = search;
       const sp = new URLSearchParams(params.toString());
       if (search) sp.set('q', search); else sp.delete('q');
       sp.delete('page');

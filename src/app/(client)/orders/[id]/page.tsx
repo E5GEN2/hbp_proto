@@ -8,7 +8,7 @@ import { ClientTopbar } from '@/components/client/Topbar';
 import { ClientOrderDetailActions } from '@/components/client/OrderDetailActions';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
-import { isExpiringSoon } from '@/lib/expiry';
+import { needsRenewal } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 import { loadTierGraceHours, renewalClosed } from '@/lib/grace';
 
@@ -29,7 +29,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   if (order.clientId !== session!.user.id) redirect('/orders');
 
   const me = await prisma.user.findUnique({ where: { id: session!.user.id } });
-  const expiringActive = isExpiringSoon(order.status, order.expiresAt, Date.now());
+  const expiringActive = needsRenewal(order.status, order.expiresAt, Date.now());
   // Renewal closed (past grace AND proxies released) → the action header offers
   // "Buy again" (fresh checkout of the same terms, no renewOf) instead of
   // "Renew". renewalClosed = clock + live-assignment count; order.assignments is

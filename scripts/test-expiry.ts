@@ -1,5 +1,5 @@
 // Client-portal expiry rule (audit CLI-03) and dashboard feed facts (CLI-02).
-import { expiryInfo, isExpiringSoon, orderPaidAt, refundDetail, DAY_MS } from '../src/lib/expiry';
+import { expiryInfo, needsRenewal, expiryLabel, orderPaidAt, refundDetail, DAY_MS } from '../src/lib/expiry';
 
 let pass = 0, fail = 0;
 function eq(label: string, got: unknown, want: unknown) {
@@ -42,11 +42,20 @@ eq('past is always danger and never expiring', [at(-3 * DAY_MS).tone, at(-3 * DA
 eq('past daysLeft is not positive', at(-3 * DAY_MS).daysLeft <= 0, true);
 
 // One rule for tab, chip, KPI and button.
-eq('ACTIVE, 3 h left', isExpiringSoon('ACTIVE', NOW + 3 * H, NOW), true);
-eq('ACTIVE, 8 days left', isExpiringSoon('ACTIVE', NOW + 8 * DAY_MS, NOW), false);
-eq('ACTIVE, past the end (auto-renew grace)', isExpiringSoon('ACTIVE', NOW - H, NOW), false);
-eq('ACTIVE, no end date', isExpiringSoon('ACTIVE', null, NOW), false);
-for (const st of ['NEW', 'PROVISIONING', 'SUSPENDED', 'EXPIRED', 'CANCELLED']) eq(`${st} is never expiring`, isExpiringSoon(st, NOW + 3 * H, NOW), false);
+eq('ACTIVE, 3 h left', needsRenewal('ACTIVE', NOW + 3 * H, NOW), true);
+eq('ACTIVE, exactly 7 days', needsRenewal('ACTIVE', NOW + 7 * DAY_MS, NOW), true);
+eq('ACTIVE, 8 days left', needsRenewal('ACTIVE', NOW + 8 * DAY_MS, NOW), false);
+eq('ACTIVE, past the end (auto-renew grace): flagged and renewable', needsRenewal('ACTIVE', NOW - H, NOW), true);
+eq('ACTIVE, 2 days past the end', needsRenewal('ACTIVE', NOW - 2 * DAY_MS, NOW), true);
+eq('ACTIVE, no end date', needsRenewal('ACTIVE', null, NOW), false);
+for (const st of ['NEW', 'PROVISIONING', 'SUSPENDED', 'EXPIRED', 'CANCELLED']) {
+  eq(`${st} with 3 h left is not in the set`, needsRenewal(st, NOW + 3 * H, NOW), false);
+  eq(`${st} past the end is not in the set`, needsRenewal(st, NOW - H, NOW), false);
+}
+eq('label: ACTIVE past the end is overdue, not expired', expiryLabel('ACTIVE', at(-5 * H)), 'Renewal overdue');
+eq('label: EXPIRED past the end', expiryLabel('EXPIRED', at(-5 * H)), 'Expired 5h ago');
+eq('label: ACTIVE with time left', expiryLabel('ACTIVE', at(3 * H)), '3h left');
+eq('label: no end date', expiryLabel('ACTIVE', null), '');
 
 // CLI-02: paid time and refund wording.
 const placed = new Date(NOW - 5 * DAY_MS);

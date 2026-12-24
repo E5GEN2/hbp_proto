@@ -11,7 +11,7 @@ import { fullySoldOutDurations } from '@/lib/plan-availability';
 import { purchaseUnitPrice } from '@/lib/renewal';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
-import { expiryInfo, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
+import { expiryInfo, expiryLabel, orderPaidAt, refundDetail, EXPIRING_WINDOW_MS } from '@/lib/expiry';
 import { byRecency, LIFECYCLE } from '@/lib/timeline';
 
 const PAID = ['PAID', 'CONFIRMED', 'FREE'];
@@ -40,10 +40,10 @@ export default async function ClientDashboard() {
     }),
     prisma.order.count({ where: { clientId: userId, status: 'ACTIVE' } }),
     prisma.order.findMany({
-      // Same rule as the Orders page's Expiring tab (lib/expiry.ts): not ended
-      // yet, at most 7 days left. Without the lower bound an ACTIVE order past
-      // its end date (auto-renew grace) was counted here but not in the tab.
-      where: { clientId: userId, status: 'ACTIVE', expiresAt: { gt: new Date(nowMs), lte: new Date(nowMs + EXPIRING_WINDOW_MS) } },
+      // Same set as the Orders page's Expiring tab (needsRenewal, lib/expiry.ts):
+      // ACTIVE with at most 7 days left, or already past the end date (auto-renew
+      // grace). The tab used to leave the past-due ones out; now both count them.
+      where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(nowMs + EXPIRING_WINDOW_MS) } },
       orderBy: { expiresAt: 'asc' },
       include: { plan: true },
     }),
@@ -180,7 +180,7 @@ export default async function ClientDashboard() {
                         <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
                           <span className={`widget-dot ${tone}`} />
                           <span className="widget-label">{planDisplayName(o.plan.durationDays)} · {o.region}</span>
-                          <span className="widget-meta">{x?.label ?? ''}</span>
+                          <span className="widget-meta">{expiryLabel(o.status, x)}</span>
                         </Link>
                       );
                     })}

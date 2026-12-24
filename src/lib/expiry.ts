@@ -45,9 +45,23 @@ export function expiryInfo(expiresAt: Date | number | null | undefined, now: num
   };
 }
 
-/** The Expiring tab, the "Expiring" chip, the dashboard KPI and the Renew button share this. */
-export function isExpiringSoon(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
-  return status === 'ACTIVE' && !!expiryInfo(expiresAt, now)?.expiringSoon;
+/** The Expiring tab, the chip, the dashboard KPI and list, and the Renew
+    button share this: an ACTIVE order with at most 7 days left — or already
+    past its end date. An order stays ACTIVE past its end only inside the
+    auto-renew grace window (the charge failed, the proxies still work); that
+    is the most urgent case, and the server accepts a renewal for it, so it
+    must be flagged and renewable, not dropped as "not expiring". */
+export function needsRenewal(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
+  if (status !== 'ACTIVE') return false;
+  const x = expiryInfo(expiresAt, now);
+  return !!x && (x.expiringSoon || x.past);
+}
+
+/** Day label for an order card. An ACTIVE order past its end date is not
+    "expired" (its proxies work): it reads "Renewal overdue". */
+export function expiryLabel(status: string, x: ExpiryInfo | null): string {
+  if (!x) return '';
+  return status === 'ACTIVE' && x.past ? 'Renewal overdue' : x.label;
 }
 
 // ── Dashboard "Recent activity" facts (audit CLI-02) ───────────────────────

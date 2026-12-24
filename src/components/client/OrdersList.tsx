@@ -8,7 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { fmtAdminStamp } from '@/lib/date';
 import { money } from '@/lib/money';
 import * as CA from '@/lib/ui-actions/client-actions';
-import { expiryInfo, isExpiringSoon } from '@/lib/expiry';
+import { expiryInfo, expiryLabel, needsRenewal } from '@/lib/expiry';
 
 export type OrderRow = {
   id: string;
@@ -40,7 +40,7 @@ function tabGroups(o: OrderRow, now: number): Tab[] {
   const groups: Tab[] = [];
   if (o.status === 'ACTIVE' || o.status === 'NEW' || o.status === 'PROVISIONING') {
     groups.push('active');
-    if (isExpiringSoon(o.status, o.expiresAt, now)) groups.push('expiring');
+    if (needsRenewal(o.status, o.expiresAt, now)) groups.push('expiring');
   } else if (o.status === 'EXPIRED' || o.status === 'CANCELLED') {
     groups.push('past');
   }
@@ -215,8 +215,8 @@ function OrderCard({
   // One rule for the tab, the chip, the day label and the Renew button
   // (lib/expiry.ts, audit CLI-03).
   const x = expiryInfo(o.expiresAt, now);
-  const b = { tone: x?.tone ?? '', label: x?.label ?? '' };
-  const expiringSoon = isExpiringSoon(o.status, o.expiresAt, now);
+  const b = { tone: x?.tone ?? '', label: expiryLabel(o.status, x) };
+  const expiringSoon = needsRenewal(o.status, o.expiresAt, now);
   const statusLower = o.status.toLowerCase();
   const payLower = o.paymentStatus.toLowerCase();
   const isPaid = PAID.includes(o.paymentStatus);
@@ -315,7 +315,7 @@ function OrderCard({
           <span className="order-card-id">{o.id}</span>
           <div className="order-card-chips">
             {expiringSoon ? (
-              <span className={`chip ${b.tone || 'warning'}`}>Expiring</span>
+              <span className={`chip ${b.tone || 'warning'}`}>{x?.past ? 'Overdue' : 'Expiring'}</span>
             ) : (
               <span className={`chip ${statusLower}`}>{cap(statusLower)}</span>
             )}

@@ -45,13 +45,21 @@ eq('180-day plan', extendPeriodOptions(180), [7, 30, 90, 180]);
 eq('broken plan value is dropped', extendPeriodOptions(0), [7, 30, 90]);
 
 // ── Mark healthy: what the client is told ──
-const base = { proxyId: 'PX-1', orderId: 'ORD-1' };
-eq('order was not flagged → nothing', healNotice({ ...base, wasUnderProvisioned: false, clientRequest: false, live: 2, qty: 2 }), null);
-eq('client\'s own replacement request stays open → nothing', healNotice({ ...base, wasUnderProvisioned: true, clientRequest: true, live: 2, qty: 2 }), null);
-eq('all serving again', healNotice({ ...base, wasUnderProvisioned: true, clientRequest: false, live: 2, qty: 2 }),
-  { level: 'SUCCESS', allServing: true, text: 'Proxy PX-1 on order ORD-1 is healthy again — no replacement needed' });
-const part = healNotice({ ...base, wasUnderProvisioned: true, clientRequest: false, live: 1, qty: 2 });
-eq('another proxy is still down → no "no replacement needed"', [part?.level, part?.allServing, part?.text.includes('no replacement needed'), part?.text.includes('1/2 proxies working')], ['INFO', false, false, true]);
+const base = { proxyId: 'PX-1', orderId: 'ORD-1', orderStatus: 'ACTIVE', exception: 'REPLACEMENT_PENDING' as string | null, clientRequest: false };
+const H = 'Proxy PX-1 on order ORD-1 is healthy again';
+eq('order was not flagged → nothing', healNotice({ ...base, exception: null, live: 2, qty: 2 }), null);
+eq('unrelated exception → nothing', healNotice({ ...base, exception: 'RENEWAL_NOT_EXTENDED', live: 1, qty: 2 }), null);
+eq('suspended order → nothing', healNotice({ ...base, orderStatus: 'SUSPENDED', live: 1, qty: 2 }), null);
+eq('expired order → nothing', healNotice({ ...base, orderStatus: 'EXPIRED', live: 2, qty: 2 }), null);
+eq('all serving again', [healNotice({ ...base, live: 2, qty: 2 })?.level, healNotice({ ...base, live: 2, qty: 2 })?.text], ['SUCCESS', `${H} — no replacement needed`]);
+const part = healNotice({ ...base, live: 1, qty: 2 });
+eq('another proxy is still down', [part?.level, part?.text], ['INFO', `${H} — 1/2 proxies working, a replacement for the rest is still being arranged`]);
+eq('…email line', part?.emailLine, 'Proxy <strong>PX-1</strong> on order <strong>ORD-1</strong> is healthy again. 1 of 2 proxies are working — a replacement for the rest is still being arranged.');
+const req = healNotice({ ...base, clientRequest: true, live: 2, qty: 2 });
+eq('client\'s own request: told the proxy works, request stays open', [req?.level, req?.text], ['INFO', `${H} — your replacement request is still open`]);
+const pnp = healNotice({ ...base, orderStatus: 'PROVISIONING', exception: 'PAID_NOT_PROVISIONED', live: 1, qty: 3 });
+eq('never-delivered proxies are "provisioned", not "replaced"', pnp?.text, `${H} — 1/3 proxies working, the remaining proxies are still being provisioned`);
+eq('PAID_NOT_PROVISIONED, all serve', healNotice({ ...base, exception: 'PAID_NOT_PROVISIONED', live: 3, qty: 3 })?.level, 'SUCCESS');
 
 console.log(`extend + heal rules: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

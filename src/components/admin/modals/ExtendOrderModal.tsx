@@ -11,7 +11,7 @@ import { extendedExpiry, extendPeriodOptions, extendStartsFreshTerm } from '@/li
 type Mode = 'same' | 'changeQty' | 'swap';
 
 export function ExtendOrderModal({
-  open, onClose, orderId, currentQty, currentDuration, currentExpiry, status, liveProxies,
+  open, onClose, orderId, currentQty, currentDuration, currentExpiry, status, liveProxies, autoProvision,
 }: {
   open: boolean; onClose: () => void;
   orderId: string;
@@ -22,6 +22,9 @@ export function ExtendOrderModal({
       with none starts a fresh term (see extendedExpiry in lib/renewal). */
   status: string;
   liveProxies: number;
+  /** false = the order is fulfilled by hand: a fresh term cannot take proxies
+      from the pool, it waits for a manual Assign and is always the plan term. */
+  autoProvision: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -45,6 +48,7 @@ export function ExtendOrderModal({
   // The same rule the server applies (audit OPS-03) — the preview used to be
   // max(expiry, now) + days, which is not what extendOrder saves.
   const freshTerm = extendStartsFreshTerm(status, liveProxies);
+  const byHand = freshTerm && !autoProvision;
   const newExpiry = useMemo(
     () => extendedExpiry({ status, expiresAt: currentExpiry, liveAssignments: liveProxies }, periodDays, new Date()),
     // `open` re-reads the clock each time the dialog opens.
@@ -52,8 +56,8 @@ export function ExtendOrderModal({
     [status, currentExpiry, liveProxies, periodDays, open],
   );
   const periodOptions = useMemo(
-    () => extendPeriodOptions(currentDuration).map(d => ({ value: String(d), label: d === currentDuration ? `${d} days (plan term)` : `${d} days` })),
-    [currentDuration],
+    () => (byHand ? [currentDuration] : extendPeriodOptions(currentDuration)).map(d => ({ value: String(d), label: d === currentDuration ? `${d} days (plan term)` : `${d} days` })),
+    [currentDuration, byHand],
   );
 
   const qtyDelta = newQty - currentQty;
@@ -140,10 +144,15 @@ export function ExtendOrderModal({
           <Stat label="Total" value={mode === 'changeQty' ? newQty : currentQty} bold />
         </div>
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-          <span style={{ color: 'var(--muted)' }}>{freshTerm ? 'New term · starts now, ends' : 'New expiry'}</span>
-          <span style={{ color: 'var(--text)', fontWeight: 600 }}>{fmtAdminStamp(newExpiry)}</span>
+          <span style={{ color: 'var(--muted)' }}>{byHand ? 'New term' : freshTerm ? 'New term · starts now, ends' : 'New expiry'}</span>
+          <span style={{ color: 'var(--text)', fontWeight: 600 }}>{byHand ? `${currentDuration} days from the moment proxies are assigned` : fmtAdminStamp(newExpiry)}</span>
         </div>
-        {freshTerm && (
+        {byHand && (
+          <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.5 }}>
+            This order expired, holds no proxies and is fulfilled by hand: it goes to Provisioning and waits for a manual Assign. Only the plan term is possible.
+          </div>
+        )}
+        {freshTerm && !byHand && (
           <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.5 }}>
             This order expired and holds no proxies: it gets {currentQty} fresh {currentQty === 1 ? 'proxy' : 'proxies'} from the pool and a new term.
             {periodDays === currentDuration

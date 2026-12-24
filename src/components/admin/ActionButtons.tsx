@@ -140,8 +140,8 @@ export function EndOrderNowButton(props: Omit<EndOrderNowModalProps, 'open' | 'o
 }
 
 export function ExtendButton({
-  orderId, currentQty = 1, currentDuration = 30, currentExpiry, status, liveProxies,
-}: { orderId: string; currentQty?: number; currentDuration?: number; currentExpiry?: Date | null; status: string; liveProxies: number }) {
+  orderId, currentQty = 1, currentDuration = 30, currentExpiry, status, liveProxies, autoProvision,
+}: { orderId: string; currentQty?: number; currentDuration?: number; currentExpiry?: Date | null; status: string; liveProxies: number; autoProvision: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -154,6 +154,7 @@ export function ExtendButton({
         currentExpiry={currentExpiry ?? null}
         status={status}
         liveProxies={liveProxies}
+        autoProvision={autoProvision}
       />
     </>
   );

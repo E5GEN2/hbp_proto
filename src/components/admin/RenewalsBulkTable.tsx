@@ -16,6 +16,7 @@ export type RenewalRow = {
   proxyId: string | null;
   planName: string;
   planDuration: number;
+  autoProvision: boolean;
   qty: number;
   expiresAt: Date | null;
   lastReminderAt: Date | null;
@@ -212,6 +213,7 @@ export function RenewalsBulkTable({ rows, view }: { rows: RenewalRow[]; view: st
           currentExpiry={extendFor.expiresAt}
           status={extendFor.status}
           liveProxies={extendFor.proxyId ? 1 : 0}
+          autoProvision={extendFor.autoProvision}
         />
       )}
 

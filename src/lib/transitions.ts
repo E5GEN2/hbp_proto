@@ -768,7 +768,9 @@ export async function resumeOrder({ orderId, actor }: { orderId: string; actor: 
     if (ord.status !== 'SUSPENDED') throw new Error('Order is not suspended');
 
     // If proxies are still reserved and were paid, resume to ACTIVE; else PROVISIONING
-    const intact = ord.assignments.length >= ord.qty && (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'CONFIRMED');
+    // FREE (comp) counts as paid, as in every other gate: a comp order with all
+    // its proxies resumed to PROVISIONING, where nothing ever activates it.
+    const intact = ord.assignments.length >= ord.qty && ['PAID', 'CONFIRMED', 'FREE'].includes(ord.paymentStatus);
     const flip = await tx.order.updateMany({
       where: { id: orderId, status: 'SUSPENDED' },
       data: {
@@ -1659,6 +1661,18 @@ export async function markProxyHealthy({ proxyId, actor }: { proxyId: string; ac
     if (proxy.status !== 'FAULTY') throw new Error(`Only FAULTY proxies can be marked healthy (this one is ${proxy.status})`);
 
     const active = proxy.assignments[0];
+    // Order row first, proxy second — the lock order of cancel / assign /
+    // extend. Without it two heals on one order at the same moment each count
+    // the other proxy as still faulty (READ COMMITTED) and both write "1/2 —
+    // replacement pending" onto an order where everything serves again.
+    let exc: string | null = null;
+    let excInfo: string | null = null;
+    let orderStatus = '';
+    if (active) {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${active.orderId} FOR UPDATE`;
+      const fresh = await tx.order.findUnique({ where: { id: active.orderId }, select: { status: true, exception: true, excInfo: true } });
+      exc = fresh?.exception ?? null; excInfo = fresh?.excInfo ?? null; orderStatus = fresh?.status ?? '';
+    }
     await tx.proxy.update({
       where: { id: proxyId },
       data: { status: active ? 'ASSIGNED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
@@ -1671,20 +1685,14 @@ export async function markProxyHealthy({ proxyId, actor }: { proxyId: string; ac
       // with "no replacement needed", and a PAID_NOT_PROVISIONED flag was
       // never cleared. The reconciler counts serving proxies, keeps a client
       // request, and handles both under-provision types.
-      const exc = active.order.exception;
-      const wasUnderProvisioned = exc === 'REPLACEMENT_PENDING' || exc === 'PAID_NOT_PROVISIONED';
-      const clientRequest = exc === 'REPLACEMENT_PENDING' && (active.order.excInfo ?? '').startsWith(CLIENT_REQUEST_PREFIX);
+      const clientRequest = exc === 'REPLACEMENT_PENDING' && (excInfo ?? '').startsWith(CLIENT_REQUEST_PREFIX);
       const st = await refreshProvisionException(tx, active.orderId);
-      const notice = st && healNotice({ proxyId, orderId: active.orderId, wasUnderProvisioned, clientRequest, live: st.live, qty: st.qty });
+      const notice = st && healNotice({ proxyId, orderId: active.orderId, orderStatus, exception: exc, clientRequest, live: st.live, qty: st.qty });
       if (notice) {
         await notify(tx, active.order.clientId, notice.text, notice.level, `/orders/${active.orderId}`);
         if (active.order.client.emailIncidents) {
           emailOutbox.push({ to: active.order.client.email, ...incidentEmail(
-            `Proxy ${proxyId} is healthy again`,
-            [notice.allServing
-              ? `Proxy <strong>${proxyId}</strong> on order <strong>${active.orderId}</strong> is healthy again — no replacement is needed.`
-              : `Proxy <strong>${proxyId}</strong> on order <strong>${active.orderId}</strong> is healthy again. ${st.live} of ${st.qty} proxies are working — a replacement for the rest is still being arranged.`],
-            `/orders/${active.orderId}`, 'View order') });
+            `Proxy ${proxyId} is healthy again`, [notice.emailLine], `/orders/${active.orderId}`, 'View order') });
         }
       }
     }

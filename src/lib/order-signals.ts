@@ -12,7 +12,7 @@
 // detail page; phase 2 moves the list tables onto this same helper.
 
 import type { OrderStatus, RenewalBucket, UserTier } from '@/generated/prisma/enums';
-import { effectiveGraceHours, renewalClosed, type TierGraceHours } from './grace';
+import { orderGraceHours, renewalClosed, type TierGraceHours } from './grace';
 import { fmtAdminStamp } from './date';
 
 export type OrderTimeSignal = {
@@ -37,8 +37,12 @@ export type OrderTimeSignal = {
 // The 24h/3d/7d windows are the same boundaries the sweep's targetBucket uses
 // for the Renewals queue — one taxonomy, two consumers (live display here,
 // materialized queue there).
+// `plan` is REQUIRED on the order so no caller can forget it: a promo plan
+// (Trial) has no renewal and no grace, so it carries no time signal at all —
+// without the gate every 1-hour trial would read "Expiring · 24h" from its
+// first second and link to a Renewals tab it is not on (liveWindowWhere).
 export function orderTimeSignal(
-  order: { status: OrderStatus; expiresAt: Date | null; renewalBucket: RenewalBucket | null },
+  order: { status: OrderStatus; expiresAt: Date | null; renewalBucket: RenewalBucket | null; plan: { promo: boolean } | null },
   liveAssignments: number,
   client: { tier: UserTier; graceHoursOverride: number | null },
   tierGrace: TierGraceHours,
@@ -49,6 +53,7 @@ export function orderTimeSignal(
   // NEW/PROVISIONING have no term yet, CANCELLED/PENDING_RENEWAL are done.
   if (order.status !== 'ACTIVE' && order.status !== 'EXPIRED') return null;
   if (!order.expiresAt) return null;
+  if (order.plan?.promo) return null;
 
   const expMs = order.expiresAt.getTime();
   const msLeft = expMs - nowMs;
@@ -73,7 +78,7 @@ export function orderTimeSignal(
   // counts as grace — consistent with renewalClosed below). status may read
   // ACTIVE for up to one sweep tick after expiry; showing the grace state
   // early is honest and matches the clock-based server renewal guards.
-  const graceEnd = new Date(expMs + effectiveGraceHours(client, tierGrace) * 3_600_000);
+  const graceEnd = new Date(expMs + orderGraceHours(order.plan, client, tierGrace) * 3_600_000);
   if (nowMs <= graceEnd.getTime()) {
     return { kind: 'grace', label: 'In grace', tone: 'warning', href: '/admin/renewals?view=grace', until: graceEnd, untilPassed: false };
   }
@@ -124,12 +129,15 @@ export function bucketQueueWhere(bucket: RenewalBucket): { renewalBucket: Renewa
 // belongs to grace, not to a window.
 export type LiveWindow = '24h' | '3d' | '7d';
 
+// Promo plans (Trial) are excluded: nothing can be renewed on them, and the
+// row chip (orderTimeSignal) is silent for them — counter = list = chip.
 export function liveWindowWhere(win: LiveWindow, nowMs: number): {
-  status: OrderStatus; expiresAt: { gt: Date; lte: Date };
+  status: OrderStatus; expiresAt: { gt: Date; lte: Date }; plan: { promo: boolean };
 } {
   const [fromH, toH] = win === '24h' ? [0, 24] : win === '3d' ? [24, 72] : [72, 168];
   return {
     status: 'ACTIVE',
+    plan: { promo: false },
     expiresAt: { gt: new Date(nowMs + fromH * 3_600_000), lte: new Date(nowMs + toH * 3_600_000) },
   };
 }
@@ -164,6 +172,18 @@ export function renewedQueueWhere(nowMs: number): {
 // boundaries, two consumers). Returns the bucket an order belongs to at
 // `now`, or null when its clock is quiet (no expiry, or >7d out without a
 // sticky RENEWED marker).
+/** The renewal queue of ONE order — the only bucket writer rule. A promo plan
+ *  (Trial) is never renewed, so it belongs to no queue: always null. Every
+ *  writer (sweep steps 1 and 2, resume, "End order now") calls this, so a
+ *  trial cannot show up on the Renewals board through one of them. */
+export function orderBucket(
+  plan: { promo?: boolean | null } | null | undefined,
+  o: Parameters<typeof targetBucket>[0],
+  now: number,
+): ReturnType<typeof targetBucket> | null {
+  return plan?.promo ? null : targetBucket(o, now);
+}
+
 export function targetBucket(
   order: { expiresAt: Date | null; renewalBucket: RenewalBucket | null; graceHours: number },
   now: number,

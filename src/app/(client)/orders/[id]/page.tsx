@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { planDisplayName } from '@/lib/catalog';
+import { planTitle, isPromoPlan } from '@/lib/plan-term';
 import { notFound, redirect } from 'next/navigation';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -36,9 +36,11 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   const hold = payHold(order.payments);
   // Only past the end date, where the chip below says why (same rule as the list).
   const renewBlocked = hold !== '' && !!order.expiresAt && order.expiresAt.getTime() <= nowMs;
-  const expiringActive = canRenewNow(order.status, order.expiresAt, nowMs, renewBlocked);
+  // Promo plan (Trial): never renewed — no Renew, no "Expiring" chip, no auto-renew.
+  const trial = isPromoPlan(order.plan);
+  const expiringActive = canRenewNow(order.status, order.expiresAt, nowMs, renewBlocked, trial);
   // Same chip as the Orders list (one rule, lib/expiry.ts).
-  const dueChip = needsRenewal(order.status, order.expiresAt, nowMs) ? renewalChip(expiryInfo(order.expiresAt, nowMs), hold) : null;
+  const dueChip = needsRenewal(order.status, order.expiresAt, nowMs, trial) ? renewalChip(expiryInfo(order.expiresAt, nowMs), hold) : null;
   // Renewal closed (past grace AND proxies released) → the action header offers
   // "Buy again" (fresh checkout of the same terms, no renewOf) instead of
   // "Renew". renewalClosed = clock + live-assignment count; order.assignments is
@@ -61,7 +63,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
   // Activity timeline (synthesized from order + payments)
   type Event = { at: Date; seq: number; tone: string; title: string; detail?: string };
   const events: Event[] = [];
-  events.push({ at: order.createdAt, seq: LIFECYCLE.placed, tone: 'info', title: 'Order placed', detail: `${planDisplayName(order.plan.durationDays)} · ${order.qty} ${order.qty === 1 ? 'proxy' : 'proxies'} · ${money(Number(order.amount))}` });
+  events.push({ at: order.createdAt, seq: LIFECYCLE.placed, tone: 'info', title: 'Order placed', detail: `${planTitle(order.plan)} · ${order.qty} ${order.qty === 1 ? 'proxy' : 'proxies'} · ${money(Number(order.amount))}` });
   if (underProvisioned) {
     events.push({ at: order.updatedAt, seq: LIFECYCLE.alert, tone: 'warning', title: 'Replacement in progress', detail: `${liveProxies} of ${order.qty} proxies attached — we're arranging the rest.` });
   }
@@ -111,6 +113,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
               <div className="detail-chips">
                 <span className={`chip ${order.status.toLowerCase().replace('_', '-')}`}>{order.status.charAt(0) + order.status.slice(1).toLowerCase().replace('_', ' ')}</span>
                 {!isPaid && order.status !== 'CANCELLED' && <span className={`chip ${order.paymentStatus.toLowerCase()}`}>{order.paymentStatus.charAt(0) + order.paymentStatus.slice(1).toLowerCase()} payment</span>}
+                {trial && <span className="chip accent">Trial</span>}
                 {dueChip && <span className={`chip ${dueChip.tone}`}>{dueChip.text}</span>}
                 {order.status === 'ACTIVE' && order.autoRenew && <span className="chip muted">Auto-renew on</span>}
               </div>
@@ -122,6 +125,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
                 paymentStatus={order.paymentStatus}
                 autoRenew={order.autoRenew}
                 expiringActive={expiringActive}
+                trial={trial}
                 expiresAtMs={order.expiresAt ? order.expiresAt.getTime() : null}
                 pastGrace={pastGrace}
                 buyAgainHref={buyAgainHref}
@@ -146,7 +150,7 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
               <div className="panel">
                 <div className="panel-header"><span className="panel-title">Order snapshot</span></div>
                 <div className="panel-body flush">
-                  <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planDisplayName(order.plan.durationDays)}</span></div>
+                  <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planTitle(order.plan)}</span></div>
                   <div className="kv-row"><span className="kv-label">Carrier · Region</span><span className="kv-val">{order.plan.carrier} · {order.region}</span></div>
                   <div className="kv-row"><span className="kv-label">Quantity</span><span className="kv-val">{order.qty} {order.qty === 1 ? 'proxy' : 'proxies'}</span></div>
                   <div className="kv-row"><span className="kv-label">Amount</span><span className="kv-val mono">{money(Number(order.amount))}</span></div>
@@ -208,7 +212,9 @@ export default async function ClientOrderDetail(props: { params: Promise<{ id: s
                   <div className="kv-row"><span className="kv-label">Created</span><span className="kv-val">{fmtAdminStamp(order.createdAt)}</span></div>
                   <div className="kv-row"><span className="kv-label">Activated</span><span className="kv-val">{order.activatedAt ? fmtAdminStamp(order.activatedAt) : '—'}</span></div>
                   <div className="kv-row"><span className="kv-label">Expires</span><span className="kv-val">{order.expiresAt ? fmtAdminStamp(order.expiresAt) : '—'}</span></div>
-                  <div className="kv-row"><span className="kv-label">Auto-renew</span><span className="kv-val"><span className={`chip ${order.autoRenew ? 'active' : 'muted'}`}>{order.autoRenew ? 'On' : 'Off'}</span></span></div>
+                  {trial
+                    ? <div className="kv-row"><span className="kv-label">Renewal</span><span className="kv-val">Not renewed — one trial per account</span></div>
+                    : <div className="kv-row"><span className="kv-label">Auto-renew</span><span className="kv-val"><span className={`chip ${order.autoRenew ? 'active' : 'muted'}`}>{order.autoRenew ? 'On' : 'Off'}</span></span></div>}
                   {order.cancelledAt && <div className="kv-row"><span className="kv-label">Cancelled</span><span className="kv-val">{fmtAdminStamp(order.cancelledAt)}</span></div>}
                 </div>
               </div>

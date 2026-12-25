@@ -69,12 +69,13 @@ export function resolveCustomExpiry(
 // order waited for payment/proxies, fall back to the full plan term from now
 // (money-safe: automatic settle paths must never park or kill a paid order) —
 // the caller logs the fallback. Manual Assign refuses instead (admin present).
+// `termMs` is the plan's term in milliseconds — planTermMs(plan).
 export function applyCustomExpiry(
   customExpiresAt: Date | null,
-  durationDays: number,
+  termMs: number,
   now: Date,
 ): { expiresAt: Date; usedCustom: boolean; stale: boolean } {
-  const fullTerm = new Date(now.getTime() + durationDays * 86_400_000);
+  const fullTerm = new Date(now.getTime() + termMs);
   if (!customExpiresAt) return { expiresAt: fullTerm, usedCustom: false, stale: false };
   if (customExpiresAt.getTime() > now.getTime()) {
     return { expiresAt: customExpiresAt, usedCustom: true, stale: false };

@@ -10,7 +10,7 @@
 
 import { prisma } from './prisma';
 import { nextInvoiceId, nextOrderId, nextPaymentId, nextUserId, nextProxyIdBatch, nextAssignmentId } from './id';
-import { renewalBase, extendedExpiry, healNotice, renewalPricing, consumeRenewalDiscountCycle, orderRenewalDiscountActive } from './renewal';
+import { renewalBaseMs, extendedExpiry, healNotice, renewalPricing, consumeRenewalDiscountCycle, orderRenewalDiscountActive } from './renewal';
 import { fmtDate } from './date';
 import { money } from './money';
 import { sendTelegram, sendAdminTelegram, adminNewOrderAlert, flushTelegram, type TelegramOutbox } from './telegram';
@@ -20,8 +20,10 @@ import { creditBalance, debitBalance, roundCents, InsufficientBalance } from './
 import { retryAutoRenewAfterTopUp } from './auto-renew';
 import { isInstantMethod, assertNewOrderBounds, resolveCustomExpiry, newOrderMoney, applyCustomExpiry } from './new-order-policy';
 import { passwordPolicyError, generateTempPassword } from './password-policy';
-import { loadTierGraceHours, effectiveGraceHours, renewalClosed } from './grace';
-import { targetBucket } from './order-signals';
+import { loadTierGraceHours, orderGraceHours, renewalClosed } from './grace';
+import { planTermMs, isPromoPlan, termShort } from './plan-term';
+import { promoInputError, PROMO_FORCED_FIELDS } from './promo';
+import { orderBucket } from './order-signals';
 import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWayForBalanceRenewal } from './renewal-charge';
 import { renewalStale, RENEWAL_STALE_COPY } from './expiry';
 import { resolveDepositCredit } from './deposit-received';
@@ -156,6 +158,10 @@ export async function markPaymentPaid({
       // remaining paid term. Extend instead (re-provision only an EXPIRED order,
       // whose proxies were released at expiry).
       if (ord.status !== 'NEW') {
+        // Backstop (markPaidAction routes this case to the settle path, which
+        // credits the balance): a trial is never renewed. The throw rolls the
+        // CONFIRMED flip back.
+        if (isPromoPlan(plan)) throw new Error('A trial order cannot be renewed — credit this payment to the client balance or refund it.');
         const invoiceId = await nextInvoiceId();
         const existing = await tx.invoice.findUnique({ where: { paymentId } });
         if (!existing) {
@@ -176,7 +182,7 @@ export async function markPaymentPaid({
         if (freshOrd.status === 'CANCELLED') {
           throw new Error(`Order ${ord.id} is cancelled — refund this payment, or reinstate the order first.`);
         }
-        const reproOrd = { id: ord.id, qty: ord.qty, region: ord.region, activatedAt: freshOrd.activatedAt, autoProvision: ord.autoProvision, plan: { carrier: plan.carrier, pool: plan.pool, durationDays: plan.durationDays } };
+        const reproOrd = { id: ord.id, qty: ord.qty, region: ord.region, activatedAt: freshOrd.activatedAt, autoProvision: ord.autoProvision, plan: { carrier: plan.carrier, pool: plan.pool, durationDays: plan.durationDays, promo: plan.promo, termHours: plan.termHours } };
         const repro = freshOrd.status === 'EXPIRED' ? await reprovisionRenewedOrder(tx, reproOrd, actor.id, now) : null;
         if (repro) {
           await tx.order.update({ where: { id: ord.id }, data: repro.data });
@@ -196,8 +202,9 @@ export async function markPaymentPaid({
           // renewalBase floors to `now` if a full term would land wholly in the
           // past, so an admin MarkPaid on a long-dead order can't stamp a
           // past-dated expiry (no block on admin paths — this is the safety net).
-          const base = renewalBase(freshOrd.expiresAt, plan.durationDays, now);
-          const newExpiry = new Date(base.getTime() + plan.durationDays * 86_400_000);
+          const termMs = planTermMs(plan);
+          const base = renewalBaseMs(freshOrd.expiresAt, termMs, now);
+          const newExpiry = new Date(base.getTime() + termMs);
           await tx.order.update({
             where: { id: ord.id },
             data: {
@@ -262,7 +269,7 @@ export async function markPaymentPaid({
       // A persisted admin custom expiry is consumed here (stale → full term,
       // logged below — money just landed, never park or kill a paid order).
       const activating = willActivate && fullyAssigned;
-      const custom = applyCustomExpiry(ord.customExpiresAt, plan.durationDays, now);
+      const custom = applyCustomExpiry(ord.customExpiresAt, planTermMs(plan), now);
       const expiresAt = activating ? custom.expiresAt : null;
       await tx.order.update({
         where: { id: ord.id },
@@ -767,6 +774,7 @@ export async function resumeOrder({ orderId, actor }: { orderId: string; actor: 
       include: {
         assignments: { where: { releasedAt: null } },
         client: { select: { email: true, emailIncidents: true, tier: true, graceHoursOverride: true } },
+        plan: { select: { promo: true } },
       },
     });
     if (!ord) throw new Error('Order not found');
@@ -787,7 +795,7 @@ export async function resumeOrder({ orderId, actor }: { orderId: string; actor: 
         // by design (a suspension is a manual intervention); a resume to
         // PROVISIONING keeps it null — no running clock there.
         renewalBucket: intact
-          ? targetBucket({ expiresAt: ord.expiresAt, renewalBucket: ord.renewalBucket, graceHours: effectiveGraceHours(ord.client, tierGrace) }, Date.now())
+          ? orderBucket(ord.plan, { expiresAt: ord.expiresAt, renewalBucket: ord.renewalBucket, graceHours: orderGraceHours(ord.plan, ord.client, tierGrace) }, Date.now())
           : null,
       },
     });
@@ -846,6 +854,7 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
       include: {
         assignments: { where: { releasedAt: null } },
         client: { select: { email: true, emailIncidents: true, tier: true, graceHoursOverride: true } },
+        plan: { select: { promo: true } },
       },
     });
     if (!ord) throw new Error('Order not found');
@@ -889,7 +898,7 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
     // EXPIRED order each tick, so writing anything else would only flip-flop.
     // The live clock (orderTimeSignal / renewalClosed) is what the chips and
     // the client's Renew-vs-Buy-again decision read anyway.
-    const bucket = targetBucket({ expiresAt: ord.expiresAt, renewalBucket: ord.renewalBucket, graceHours: effectiveGraceHours(ord.client, tierGrace) }, now.getTime());
+    const bucket = orderBucket(ord.plan, { expiresAt: ord.expiresAt, renewalBucket: ord.renewalBucket, graceHours: orderGraceHours(ord.plan, ord.client, tierGrace) }, now.getTime());
     const inGrace = bucket === 'GRACE';
     const flip = await tx.order.updateMany({
       where: { id: orderId, status: { in: END_ORDER_NOW_STATUSES } },
@@ -964,6 +973,9 @@ export async function extendOrder({
         : ord.status === 'SUSPENDED' ? 'Cannot extend a suspended order — resume it first'
         : `Cannot extend a ${ord.status.toLowerCase()} order — its term starts at activation`);
     }
+
+    // A trial is not extended (promo plan: no renewal, no grace — lib/promo.ts).
+    if (isPromoPlan(ord.plan)) throw new Error('A trial order cannot be extended — create a regular order for this client instead');
 
     const now = new Date();
     const days = additionalDays ?? ord.plan.durationDays;
@@ -1061,7 +1073,7 @@ export async function extendOrder({
  */
 export async function reprovisionRenewedOrder(
   tx: Tx,
-  ord: { id: string; qty: number; region: string; activatedAt: Date | null; autoProvision: boolean; plan: { carrier: string; pool: string; durationDays: number } },
+  ord: { id: string; qty: number; region: string; activatedAt: Date | null; autoProvision: boolean; plan: { carrier: string; pool: string; durationDays: number; promo?: boolean | null; termHours?: number | null } },
   actorId: string,
   now: Date,
 ): Promise<null | { fullyAssigned: boolean; assignedCount: number; data: Prisma.OrderUpdateInput }> {
@@ -1104,7 +1116,7 @@ export async function reprovisionRenewedOrder(
     data: {
       status: fullyAssigned ? 'ACTIVE' : 'PROVISIONING',
       activatedAt: ord.activatedAt ?? (fullyAssigned ? now : null),
-      expiresAt: fullyAssigned ? new Date(now.getTime() + ord.plan.durationDays * 86_400_000) : null,
+      expiresAt: fullyAssigned ? new Date(now.getTime() + planTermMs(ord.plan)) : null,
       credentialsSentAt: fullyAssigned ? now : null,
       credentialsChannel: null,
       renewalBucket: 'RENEWED',
@@ -1223,7 +1235,7 @@ export async function assignProxyManually({
           // Honour the plan's real term — was hardcoded +30d, so a 7- or
           // 90-day plan provisioned via manual Assign got 30 days (P1 #1).
           // A pending custom expiry (recreation flow) wins over the full term.
-          expiresAt: ord.expiresAt ?? ord.customExpiresAt ?? new Date(now.getTime() + ord.plan.durationDays * 86_400_000),
+          expiresAt: ord.expiresAt ?? ord.customExpiresAt ?? new Date(now.getTime() + planTermMs(ord.plan)),
           customExpiresAt: null,
           credentialsSentAt: ord.credentialsSentAt ?? now,
           credentialsChannel: ord.credentialsChannel ?? null,
@@ -1804,7 +1816,7 @@ export const MAX_ACTIVE_PUBLIC_PLANS = 3;
 async function assertActivePublicCapAvailable(tx: Tx, excludePlanId: string | null, durationDays: number) {
   const rows = await tx.plan.findMany({
     where: {
-      active: true, visibility: 'PUBLIC', deletedAt: null,
+      active: true, visibility: 'PUBLIC', deletedAt: null, promo: false,
       ...(excludePlanId ? { id: { not: excludePlanId } } : {}),
     },
     select: { durationDays: true },
@@ -1821,13 +1833,32 @@ async function assertActivePublicCapAvailable(tx: Tx, excludePlanId: string | nu
 async function assertDurationRegionUnique(tx: Tx, durationDays: number, region: string, excludePlanId: string | null) {
   const dup = await tx.plan.findFirst({
     where: {
-      active: true, visibility: 'PUBLIC', deletedAt: null, durationDays, region,
+      active: true, visibility: 'PUBLIC', deletedAt: null, promo: false, durationDays, region,
       ...(excludePlanId ? { id: { not: excludePlanId } } : {}),
     },
     select: { id: true, name: true },
   });
   if (dup) {
     throw new Error(`${dup.id} ("${dup.name}") already sells the ${durationDays}-day plan in ${region} — one active plan per duration + location. Edit that plan, pick another location, or disable it first.`);
+  }
+}
+
+// At most ONE promo plan is active at a time (owner decision 2026-12-25): the
+// active promo plan drives the site banner, and two banners / two trials would
+// compete. Counted whatever the visibility — an INTERNAL promo plan cannot be
+// bought at all, so there is no reason to keep a second one switched on.
+async function assertSinglePromoActive(tx: Tx, excludePlanId: string | null) {
+  // Serialise the callers (create / update / enable): without it two admin
+  // requests at the same moment both see "no other active promo plan". The
+  // lock lasts until commit; the partial unique index plans_one_active_promo_key
+  // is the database backstop.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(7426001)`;
+  const other = await tx.plan.findFirst({
+    where: { active: true, promo: true, deletedAt: null, ...(excludePlanId ? { id: { not: excludePlanId } } : {}) },
+    select: { id: true, name: true },
+  });
+  if (other) {
+    throw new Error(`${other.id} ("${other.name}") is already the active promo plan — only one promo plan can be active at a time. Disable it first.`);
   }
 }
 
@@ -1840,7 +1871,9 @@ export async function togglePlanActive({
     if (plan.active === active) return { ok: true, noop: true };
     // Enabling a public plan: a NEW duration consumes one of the 3 card
     // slots; a same-duration sibling must not collide on location.
-    if (active && plan.visibility === 'PUBLIC') {
+    if (active && plan.promo) {
+      await assertSinglePromoActive(tx, planId);
+    } else if (active && plan.visibility === 'PUBLIC') {
       await assertActivePublicCapAvailable(tx, planId, plan.durationDays);
       await assertDurationRegionUnique(tx, plan.durationDays, plan.region, planId);
     }
@@ -1871,6 +1904,10 @@ export type PlanInput = {
   preRenewalReminderHours: number | null; // null = inherit the global Settings default
   renewalDiscountPct: number;
   lowCapacityThresholdPct?: number | null;
+  // Promo plan (Trial) — see lib/promo.ts. `promo` is fixed at creation.
+  promo?: boolean;
+  termHours?: number | null;
+  promoHeadline?: string | null;
 };
 
 // Mass-assignment guard (security audit 2026-08-29): the ONLY Plan columns
@@ -1883,12 +1920,14 @@ const UPDATE_PLAN_FIELDS = [
   'protocols', 'rotation', 'traffic', 'active', 'autoProvision',
   'autoRenewDefault', 'renewalAllowed', 'preRenewalReminderHours',
   'renewalDiscountPct', 'lowCapacityThresholdPct',
+  // NOT `promo`: it is fixed at creation (updatePlan refuses a change).
+  'termHours', 'promoHeadline',
 ] as const satisfies readonly (keyof PlanInput)[];
 
-async function nextPlanId(tx: Tx, carrier: string, durationDays: number) {
-  // Try human-readable form first: PLAN-VRZN-30D
+async function nextPlanId(tx: Tx, carrier: string, term: string) {
+  // Try human-readable form first: PLAN-VRZN-30D (promo: PLAN-VRZN-TRIAL-1H)
   const carrierAbbr = carrier.replace(/[^A-Za-z]/g, '').slice(0, 4).toUpperCase();
-  const base = `PLAN-${carrierAbbr}-${durationDays}D`;
+  const base = `PLAN-${carrierAbbr}-${term}`;
   const exists = await tx.plan.findUnique({ where: { id: base } });
   if (!exists) return base;
   // Fallback to numeric suffix
@@ -1897,21 +1936,31 @@ async function nextPlanId(tx: Tx, carrier: string, durationDays: number) {
   return `${base}-${n}`;
 }
 
-export async function createPlan({ input, actor }: { input: PlanInput; actor: Actor }) {
+export async function createPlan({ input: rawInput, actor }: { input: PlanInput; actor: Actor }) {
   return prisma.$transaction(async tx => {
+    // Promo plan: validate its own fields, then force the columns a trial
+    // does not choose (no renewal, no auto-renew, sold in hours not days).
+    const promo = rawInput.promo === true;
+    const promoErr = promoInputError({ promo, termHours: rawInput.termHours, promoHeadline: rawInput.promoHeadline, price: rawInput.price });
+    if (promoErr) throw new Error(promoErr);
+    const input: PlanInput = promo
+      ? { ...rawInput, ...PROMO_FORCED_FIELDS }
+      : { ...rawInput, termHours: null, promoHeadline: null };
     if (!input.name?.trim()) throw new Error('Plan name is required');
     if (input.price < 0 || input.price > 99999) throw new Error('Price must be between 0 and 99999');
     if (input.availableQuota < 0 || input.availableQuota > 9999) throw new Error('Quota must be between 0 and 9999');
-    if (input.durationDays <= 0) throw new Error('Duration must be > 0');
+    if (!promo && !(Number.isInteger(input.durationDays) && input.durationDays > 0)) throw new Error('Duration must be > 0');
     if (input.preRenewalReminderHours != null && (!Number.isInteger(input.preRenewalReminderHours) || input.preRenewalReminderHours < 0 || input.preRenewalReminderHours > 720)) {
       throw new Error('Pre-renewal reminder must be an integer 0..720 hours, or blank to inherit the global default');
     }
-    if (input.active && input.visibility === 'PUBLIC') {
+    if (input.active && promo) {
+      await assertSinglePromoActive(tx, null);
+    } else if (input.active && input.visibility === 'PUBLIC') {
       await assertActivePublicCapAvailable(tx, null, input.durationDays);
       await assertDurationRegionUnique(tx, input.durationDays, input.region, null);
     }
 
-    const id = await nextPlanId(tx, input.carrier, input.durationDays);
+    const id = await nextPlanId(tx, input.carrier, promo ? `TRIAL-${input.termHours}H` : `${input.durationDays}D`);
     const sku = id.replace('PLAN-', 'SKU-');
 
     const plan = await tx.plan.create({
@@ -1938,20 +1987,48 @@ export async function createPlan({ input, actor }: { input: PlanInput; actor: Ac
         preRenewalReminderHours: input.preRenewalReminderHours,
         renewalDiscountPct: input.renewalDiscountPct,
         lowCapacityThresholdPct: input.lowCapacityThresholdPct ?? null,
+        promo,
+        termHours: promo ? input.termHours ?? null : null,
+        promoHeadline: promo ? input.promoHeadline?.trim() || null : null,
       },
     });
 
     await log(tx, actor.id, 'PLAN.CREATE', 'PLAN', plan.id,
-      `Created ${plan.name} · ${plan.carrier} · ${plan.region} · ${plan.durationDays}d · ${money(Number(plan.price))} · quota=${plan.availableQuota}${plan.active ? ' · published to client portal' : ' · disabled'}`);
+      `Created ${plan.name}${plan.promo ? ' · PROMO' : ''} · ${plan.carrier} · ${plan.region} · ${termShort(plan)} · ${money(Number(plan.price))} · quota=${plan.availableQuota}${plan.active ? ' · published to client portal' : ' · disabled'}`);
 
     return { ok: true, planId: plan.id };
   });
 }
 
-export async function updatePlan({ planId, input, actor }: { planId: string; input: Partial<PlanInput>; actor: Actor }) {
+export async function updatePlan({ planId, input: rawInput, actor }: { planId: string; input: Partial<PlanInput>; actor: Actor }) {
   return prisma.$transaction(async tx => {
     const before = await tx.plan.findUnique({ where: { id: planId } });
     if (!before) throw new Error('Plan not found');
+
+    // `promo` is fixed at creation: orders read the rule from their plan, so
+    // flipping it would change the terms of orders that already exist (a
+    // 30-day order losing its grace and its renewal, or a trial gaining them).
+    if (rawInput.promo !== undefined && rawInput.promo !== before.promo) {
+      throw new Error('A plan cannot be switched to or from promo — create a new plan instead');
+    }
+    let input: Partial<PlanInput>;
+    if (before.promo) {
+      input = { ...rawInput, ...PROMO_FORCED_FIELDS };
+      if (typeof input.promoHeadline === 'string') input.promoHeadline = input.promoHeadline.trim() || null;
+      const promoErr = promoInputError({
+        promo: true,
+        termHours: input.termHours === undefined ? before.termHours : input.termHours,
+        promoHeadline: input.promoHeadline === undefined ? before.promoHeadline : input.promoHeadline,
+        price: input.price === undefined ? Number(before.price) : input.price,
+      });
+      if (promoErr) throw new Error(promoErr);
+    } else {
+      // A normal plan has no promo fields, and its term stays in whole days.
+      input = { ...rawInput, termHours: undefined, promoHeadline: undefined };
+      if (input.durationDays !== undefined && !(Number.isInteger(input.durationDays) && input.durationDays > 0)) {
+        throw new Error('Duration must be > 0');
+      }
+    }
 
     const data: any = {};
     const diffs: string[] = [];
@@ -1976,7 +2053,9 @@ export async function updatePlan({ planId, input, actor }: { planId: string; inp
     const willDuration = data.durationDays ?? before.durationDays;
     const willRegion = data.region ?? before.region;
     const wasActivePublic = before.active && before.visibility === 'PUBLIC';
-    if (willActive && willVisibility === 'PUBLIC'
+    if (before.promo) {
+      if (willActive && !before.active) await assertSinglePromoActive(tx, planId);
+    } else if (willActive && willVisibility === 'PUBLIC'
         && (!wasActivePublic || data.durationDays !== undefined || data.region !== undefined)) {
       await assertActivePublicCapAvailable(tx, planId, willDuration);
       await assertDurationRegionUnique(tx, willDuration, willRegion, planId);
@@ -2250,6 +2329,9 @@ export async function createOrderByAdmin({ input, actor }: { input: NewOrderInpu
 
     const plan = await tx.plan.findUnique({ where: { id: input.planId } });
     if (!plan || !plan.active || plan.deletedAt) throw new Error('Plan unavailable');
+    // A promo plan is one-per-account and is sold through the client checkout
+    // only — an admin-created order would bypass that limit.
+    if (isPromoPlan(plan)) throw new Error('A promo plan is sold through the client checkout only — pick a regular plan');
 
     // Input bounds, custom-expiry rule, and money math live in
     // new-order-policy.ts (pure, standalone-tested).
@@ -2339,7 +2421,7 @@ export async function createOrderByAdmin({ input, actor }: { input: NewOrderInpu
     // orders; a ticking expiresAt on a PROVISIONING row would be a zombie
     // term). Each activation path applies-and-clears it via applyCustomExpiry.
     const finalExpires =
-      finalStatus === 'ACTIVE' ? (customExpires ?? new Date(now.getTime() + plan.durationDays * 86_400_000))
+      finalStatus === 'ACTIVE' ? (customExpires ?? new Date(now.getTime() + planTermMs(plan)))
       : null;
     const pendingCustomExpires = finalStatus === 'ACTIVE' ? null : customExpires;
     // Exception only when auto-assign was actually attempted and came up short
@@ -2716,10 +2798,11 @@ export async function clientCancelNewOrder({ orderId, clientId }: { orderId: str
 
 export async function clientToggleAutoRenew({ orderId, clientId, on }: { orderId: string; clientId: string; on: boolean }) {
   return prisma.$transaction(async tx => {
-    const o = await tx.order.findUnique({ where: { id: orderId } });
+    const o = await tx.order.findUnique({ where: { id: orderId }, include: { plan: { select: { promo: true } } } });
     if (!o) throw new Error('Order not found');
     if (o.clientId !== clientId) throw new Error('Forbidden');
     if (o.status === 'CANCELLED' || o.status === 'EXPIRED') throw new Error('Cannot change auto-renew on a closed order');
+    if (on && isPromoPlan(o.plan)) throw new Error('A trial cannot be renewed — choose a regular plan to continue');
     await tx.order.update({ where: { id: orderId }, data: { autoRenew: on } });
     await log(tx, clientId, 'ORDER.UPDATE', 'ORDER', orderId, `Auto-renew ${on ? 'enabled' : 'disabled'} by client`);
     return { ok: true };
@@ -2919,14 +3002,14 @@ export async function clientRenewOrder({ orderId, clientId, expectedExpiresAt }:
     // activation contract via reprovisionRenewedOrder — this was the only
     // renewal entry point missing it (peers: settleAwaitingPayment,
     // checkout/place handleRenewal, admin extendOrder).
-    const reproOrd = { id: orderId, qty: o.qty, region: o.region, activatedAt: freshOrd.activatedAt, autoProvision: o.autoProvision, plan: { carrier: o.plan.carrier, pool: o.plan.pool, durationDays: o.plan.durationDays } };
+    const reproOrd = { id: orderId, qty: o.qty, region: o.region, activatedAt: freshOrd.activatedAt, autoProvision: o.autoProvision, plan: { carrier: o.plan.carrier, pool: o.plan.pool, durationDays: o.plan.durationDays, promo: o.plan.promo, termHours: o.plan.termHours } };
     const repro = freshOrd.status === 'EXPIRED' ? await reprovisionRenewedOrder(tx, reproOrd, clientId, now) : null;
     if (repro) {
       await tx.order.update({ where: { id: orderId }, data: repro.data });
       // Consume one discount cycle ONLY when the discount priced this charge
       // (atomic guarded decrement — see consumeRenewalDiscountCycle).
       if (pricing.source === 'order') await consumeRenewalDiscountCycle(tx, orderId);
-      const newExpiry = repro.fullyAssigned ? new Date(now.getTime() + o.plan.durationDays * 86_400_000) : null;
+      const newExpiry = repro.fullyAssigned ? new Date(now.getTime() + planTermMs(o.plan)) : null;
       await log(tx, clientId, 'ORDER.EXTEND', 'ORDER', orderId,
         `Client renewal · ${money(price)} from balance · re-provisioned ${repro.assignedCount}/${o.qty}${repro.fullyAssigned ? '' : ' · PAID_NOT_PROVISIONED'}`);
       await notify(tx, clientId,
@@ -2943,8 +3026,9 @@ export async function clientRenewOrder({ orderId, clientId, expectedExpiresAt }:
     // renewalBase additionally floors to `now` if a full term from expiry would
     // land wholly in the past (grace > duration on a still-bound order), so the
     // client is never charged for a dead-on-arrival term.
-    const base = renewalBase(freshOrd.expiresAt, o.plan.durationDays, now);
-    const newExpiry = new Date(base.getTime() + o.plan.durationDays * 86_400_000);
+    const termMs = planTermMs(o.plan);
+    const base = renewalBaseMs(freshOrd.expiresAt, termMs, now);
+    const newExpiry = new Date(base.getTime() + termMs);
     await tx.order.update({
       where: { id: orderId },
       data: {

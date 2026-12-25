@@ -6,6 +6,8 @@ import { prisma } from '@/lib/prisma';
 import { nextPaymentId } from '@/lib/id';
 import { enabledProviders } from '@/lib/runtime-flags';
 import { npEnabled, npCreatePayment, npCoin, CRYPTO_MIN_USD, type NpDirectPayment } from '@/lib/nowpayments';
+import { cryptoAmountAllowed, cryptoMinCopy } from '@/lib/np-coins';
+import { isPromoPlan } from '@/lib/plan-term';
 import { renewalPricing } from '@/lib/renewal';
 import { loadTierGraceHours, renewalClosed, effectiveGraceHours } from '@/lib/grace';
 import { money } from '@/lib/money';
@@ -247,7 +249,11 @@ export async function POST(req: Request) {
     }, { status: 409 });
   }
   // Flat crypto floor (NP per-coin minimums are unreliable) — see CRYPTO_MIN_USD.
-  if (total < CRYPTO_MIN_USD) return NextResponse.json({ error: `Minimum crypto payment is $${CRYPTO_MIN_USD}.` }, { status: 400 });
+  // A promo plan below it accepts only the coins measured to take a payment
+  // that small (np-coins.ts PROMO_COINS) — the same rule as the place route.
+  if (!cryptoAmountAllowed(coin.code, total, isNewOrder && isPromoPlan(order.plan))) {
+    return NextResponse.json({ error: cryptoMinCopy(total, isNewOrder && isPromoPlan(order.plan), false) }, { status: 400 });
+  }
 
   // Peer-writer double-extend guard (renewal re-issue): if the order was renewed
   // since this recovery card loaded (a balance renewal from a top-up, or another

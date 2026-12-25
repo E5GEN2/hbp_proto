@@ -13,7 +13,8 @@ import { sendEmail, orderPaidEmail, orderRenewedEmail, depositConfirmedEmail, la
 import { sendAdminTelegram, adminNewOrderAlert, adminCryptoAttentionAlert } from './telegram';
 import { appUrl } from './app-url';
 import { isResurrectable, RESURRECTABLE_STATUSES } from './crypto-window';
-import { renewalBase, consumeRenewalDiscountCycle } from './renewal';
+import { renewalBaseMs, consumeRenewalDiscountCycle } from './renewal';
+import { planTermMs, isPromoPlan } from './plan-term';
 import { retryAutoRenewAfterTopUp } from './auto-renew';
 import { applyCustomExpiry } from './new-order-policy';
 
@@ -185,7 +186,12 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     // funds to the client's balance instead — they can renew from it any time. A
     // normally-AWAITING charge that never died still extends below: the renewal
     // guards forbid a competing renewal while it is AWAITING, so it can't double.
-    if (resurrect) {
+    //   A promo plan (Trial) takes the same exit for EVERY charge that lands
+    // after its order left NEW: a trial is never renewed, so a second charge of
+    // the same order (the client asked for a fresh address, then paid both)
+    // must not extend it or re-provision it with a fresh proxy. The real
+    // funds go to the balance.
+    if (resurrect || isPromoPlan(order.plan)) {
       return creditRenewalChargeToBalance(payment, order.id, via, guardedConfirm, now);
     }
     let newExpiry: Date | null = null; // assigned in-tx from the FRESH expiry base
@@ -226,7 +232,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
       const repro = freshOrd.status === 'EXPIRED' ? await reprovisionRenewedOrder(tx, order, 'ADM-SYS', now) : null;
       if (repro) {
         reproShort = !repro.fullyAssigned;
-        newExpiry = repro.fullyAssigned ? new Date(now.getTime() + order.plan.durationDays * 86_400_000) : null;
+        newExpiry = repro.fullyAssigned ? new Date(now.getTime() + planTermMs(order.plan)) : null;
         await tx.order.update({ where: { id: order.id }, data: repro.data });
         // Consume one discount cycle ONLY when the CHARGE was priced with the
         // per-order discount — the payment row's charge-time snapshot, never
@@ -257,8 +263,9 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
       // full term from that anchor would be entirely in the past (grace >
       // duration, or a very late settle on a still-bound order under
       // autoReleaseAfterGrace=off), so this never writes a past-dated expiry.
-      const base = renewalBase(freshOrd.expiresAt, order.plan.durationDays, now);
-      newExpiry = new Date(base.getTime() + order.plan.durationDays * 86_400_000);
+      const termMs = planTermMs(order.plan);
+      const base = renewalBaseMs(freshOrd.expiresAt, termMs, now);
+      newExpiry = new Date(base.getTime() + termMs);
       await tx.order.update({
         where: { id: order.id },
         data: {
@@ -354,7 +361,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     const finalActivated = finalStatus === 'ACTIVE' ? now : null;
     // Consume a persisted admin custom expiry on activation (stale → full plan
     // term; money just landed, never park or kill a paid order).
-    const custom = applyCustomExpiry(order.customExpiresAt, order.plan.durationDays, now);
+    const custom = applyCustomExpiry(order.customExpiresAt, planTermMs(order.plan), now);
     const finalExpires = finalStatus === 'ACTIVE' ? custom.expiresAt : null;
     const finalException = wantsAutoProvision && !fullyAssigned ? 'PAID_NOT_PROVISIONED' as const : null;
 

@@ -69,7 +69,7 @@ export function computeSoldOutDurations(
 export async function fullySoldOutDurations(): Promise<Set<number>> {
   const [plans, liveRegionItems] = await Promise.all([
     prisma.plan.findMany({
-      where: { active: true, visibility: 'PUBLIC', deletedAt: null },
+      where: { active: true, visibility: 'PUBLIC', deletedAt: null, promo: false }, // plan cards never show the promo plan
       select: { id: true, durationDays: true, availableQuota: true, region: true, capacityState: true },
     }),
     prisma.catalogItem.findMany({ where: { kind: 'REGION', enabled: true }, select: { value: true } }),

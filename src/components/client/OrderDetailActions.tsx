@@ -1,4 +1,5 @@
 'use client';
+import { TRIAL_NEXT_HREF, TRIAL_NEXT_LABEL } from '@/lib/expiry';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -14,13 +15,15 @@ import * as CA from '@/lib/ui-actions/client-actions';
 //   expired, past grace  → Buy again (fresh order — proxies were released)
 //   new + pending        → Complete payment + Cancel order
 export function ClientOrderDetailActions({
-  orderId, status, paymentStatus, autoRenew, expiringActive, expiresAtMs, pastGrace, buyAgainHref,
+  orderId, status, paymentStatus, autoRenew, expiringActive, expiresAtMs, pastGrace, buyAgainHref, trial = false,
 }: {
   orderId: string;
   status: string;
   paymentStatus: string;
   autoRenew: boolean;
   expiringActive: boolean;
+  /** Promo plan (Trial): no Renew, no auto-renew switch; after the end → regular plans. */
+  trial?: boolean;
   /** The end date this page shows — sent with a renewal so the server can
       refuse when the order was renewed in the meantime. */
   expiresAtMs: number | null;
@@ -84,10 +87,11 @@ export function ClientOrderDetailActions({
       {status === 'ACTIVE' && (
         <>
           {expiringActive && <button className="btn primary" onClick={doRenew} disabled={pending}>{pending ? '…' : 'Renew now'}</button>}
-          <button className="btn" onClick={doToggleAutoRenew} disabled={pending}>{autoRenew ? 'Turn off auto-renew' : 'Turn on auto-renew'}</button>
+          {!trial && <button className="btn" onClick={doToggleAutoRenew} disabled={pending}>{autoRenew ? 'Turn off auto-renew' : 'Turn on auto-renew'}</button>}
         </>
       )}
-      {status === 'EXPIRED' && (
+      {status === 'EXPIRED' && trial && <Link className="btn primary" href={TRIAL_NEXT_HREF}>{TRIAL_NEXT_LABEL}</Link>}
+      {status === 'EXPIRED' && !trial && (
         pastGrace
           // Grace over → proxies released; a contiguous renewal isn't possible.
           // "Buy again" is a fresh checkout of the same terms (no renewOf).

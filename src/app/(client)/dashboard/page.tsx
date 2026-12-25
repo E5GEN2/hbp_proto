@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { planDisplayName } from '@/lib/catalog';
+import { planTitle } from '@/lib/plan-term';
 import type { ReactNode } from 'react';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -44,7 +44,8 @@ export default async function ClientDashboard() {
       // Same set as the Orders page's Expiring tab (needsRenewal, lib/expiry.ts):
       // ACTIVE with at most 7 days left, or already past the end date (auto-renew
       // grace). The tab used to leave the past-due ones out; now both count them.
-      where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(nowMs + EXPIRING_WINDOW_MS) } },
+      // Not a promo plan (Trial): it is not renewed, so it is not "expiring".
+      where: { clientId: userId, status: 'ACTIVE', expiresAt: { lte: new Date(nowMs + EXPIRING_WINDOW_MS) }, plan: { promo: false } },
       orderBy: { expiresAt: 'asc' },
       include: { plan: true, payments: IN_FLIGHT_INCLUDE },
     }),
@@ -65,7 +66,7 @@ export default async function ClientDashboard() {
   type Ev = { at: Date; seq: number; dot: string; title: ReactNode; detail: ReactNode; stamp?: string };
   const events: Ev[] = [];
   for (const o of orders) {
-    const planLbl = `${planDisplayName(o.plan.durationDays)} · ${o.region}`;
+    const planLbl = `${planTitle(o.plan)} · ${o.region}`;
     // Terminal cancel note first — the placed/paid history stays below it.
     if (o.status === 'CANCELLED') {
       const reason = o.cancelledReason ? ` — ${o.cancelledReason.charAt(0).toLowerCase()}${o.cancelledReason.slice(1)}` : '';
@@ -163,7 +164,7 @@ export default async function ClientDashboard() {
                       <div className="empty" style={{ padding: '32px 20px' }}><div className="empty-desc">No orders yet.</div></div>
                     ) : recentOrders.map(o => (
                       <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
-                        <span className="widget-label"><span className="td-link">{o.id}</span> · {planDisplayName(o.plan.durationDays)} · {o.region}</span>
+                        <span className="widget-label"><span className="td-link">{o.id}</span> · {planTitle(o.plan)} · {o.region}</span>
                         <span className="widget-meta"><span className={`chip ${statusClass(o.status)}`}>{statusLabel(o.status)}</span></span>
                       </Link>
                     ))}
@@ -181,7 +182,7 @@ export default async function ClientDashboard() {
                       return (
                         <Link key={o.id} className="widget-row" href={`/orders/${o.id}`}>
                           <span className={`widget-dot ${tone}`} />
-                          <span className="widget-label">{planDisplayName(o.plan.durationDays)} · {o.region}</span>
+                          <span className="widget-label">{planTitle(o.plan)} · {o.region}</span>
                           <span className="widget-meta">{expiryLabel(o.status, x, hold)}</span>
                         </Link>
                       );
@@ -231,7 +232,7 @@ export default async function ClientDashboard() {
 async function EmptyPlans({ clientDiscountPct }: { clientDiscountPct: number | null }) {
   const [plans, soldOutDurations] = await Promise.all([
     prisma.plan.findMany({
-      where: { active: true, visibility: 'PUBLIC', deletedAt: null },
+      where: { active: true, visibility: 'PUBLIC', deletedAt: null, promo: false }, // plan cards never show the promo plan
       orderBy: { durationDays: 'asc' },
     }),
     fullySoldOutDurations(),

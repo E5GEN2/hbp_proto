@@ -38,6 +38,8 @@ export default async function AdminEditPlanPage(props: { params: Promise<{ id: s
     region: plan.region,
     pool: plan.pool,
     durationDays: plan.durationDays,
+    promo: plan.promo,
+    termHours: plan.termHours,
     price: Number(plan.price),
     currency: plan.currency,
     availableQuota: plan.availableQuota,

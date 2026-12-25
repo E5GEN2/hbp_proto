@@ -7,11 +7,14 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { nextOrderId, nextPaymentId, nextInvoiceId, nextAssignmentId } from '@/lib/id';
 import { mockPaymentsAllowed, newOrdersFrozen, enabledProviders } from '@/lib/runtime-flags';
-import { renewalBase, renewalPricing, purchaseUnitPrice, consumeRenewalDiscountCycle } from '@/lib/renewal';
+import { renewalBaseMs, renewalPricing, purchaseUnitPrice, consumeRenewalDiscountCycle } from '@/lib/renewal';
 import { fmtDate } from '@/lib/date';
 import { money } from '@/lib/money';
 import { debitBalance, InsufficientBalance } from '@/lib/balance';
 import { npEnabled, npCreatePayment, npCoin, CRYPTO_MIN_USD, type NpDirectPayment } from '@/lib/nowpayments';
+import { cryptoAmountAllowed, cryptoMinCopy } from '@/lib/np-coins';
+import { planTermMs } from '@/lib/plan-term';
+import { isPromoPlan, promoQtyOk, promoUsedWhere, PROMO_USED_COPY, PROMO_QTY_COPY } from '@/lib/promo';
 import { reprovisionRenewedOrder } from '@/lib/transitions';
 import { loadTierGraceHours, renewalClosed, effectiveGraceHours } from '@/lib/grace';
 import { autoReleaseEnabled } from '@/lib/runtime-flags';
@@ -121,6 +124,11 @@ export async function POST(req: Request) {
   if (!plan || !planOpenToClients(plan, new Set(liveRegionItems.map(r => r.value)))) {
     return NextResponse.json({ error: 'Plan unavailable' }, { status: 400 });
   }
+  // Promo plan (Trial): one proxy, never auto-renewed (lib/promo.ts).
+  const promo = isPromoPlan(plan);
+  if (promo && !promoQtyOk(qty)) {
+    return NextResponse.json({ error: PROMO_QTY_COPY }, { status: 400 });
+  }
 
   // One unpaid self-serve order per plan: a stale tab or back-button retry
   // must not stack duplicates. The client resolves it on the completion page
@@ -138,6 +146,14 @@ export async function POST(req: Request) {
       error: `You already have an unpaid order (${unpaid.id}) for this plan — complete its payment or cancel it first.`,
       orderId: unpaid.id,
     }, { status: 409 });
+  }
+
+  // Promo plan: one purchase per account. Friendly pre-check here (before the
+  // processor call); the authoritative check repeats inside the transaction
+  // under the plan row lock, so two concurrent requests cannot both pass.
+  if (promo) {
+    const used = await prisma.order.findFirst({ where: promoUsedWhere(userId, planId), select: { id: true } });
+    if (used) return NextResponse.json({ error: PROMO_USED_COPY, promoUsed: true, orderId: used.id }, { status: 409 });
   }
 
   // Accidental double-charge backstop (owner ask 2026-07-31): an IDENTICAL
@@ -213,8 +229,10 @@ export async function POST(req: Request) {
   // OUR page (no redirect): the response carries address/amount/expiry.
   let npPay: NpDirectPayment | null = null;
   if (coin) {
-    // Flat crypto floor (NP per-coin minimums are unreliable) — see CRYPTO_MIN_USD.
-    if (total < CRYPTO_MIN_USD) return NextResponse.json({ error: `Minimum crypto payment is $${CRYPTO_MIN_USD}. Pay from balance or increase the quantity.` }, { status: 400 });
+    // Flat crypto floor (NP per-coin minimums are unreliable) — see
+    // CRYPTO_MIN_USD. A promo plan below it accepts only the coins measured
+    // to take a payment that small (np-coins.ts PROMO_COINS).
+    if (!cryptoAmountAllowed(coin.code, total, promo)) return NextResponse.json({ error: cryptoMinCopy(total, promo) }, { status: 400 });
     try {
       npPay = await npCreatePayment({
         amountUsd: total,
@@ -251,6 +269,12 @@ export async function POST(req: Request) {
     if (plan.availableQuota - (allocNow._sum.qty ?? 0) < qty) {
       throw new Error('CAPACITY_EXHAUSTED');
     }
+    // 0b. Promo plan: one purchase per account — authoritative, under the
+    //     plan row lock taken above (every purchase of this plan waits on it).
+    if (promo) {
+      const used = await tx.order.findFirst({ where: promoUsedWhere(userId, planId), select: { id: true } });
+      if (used) throw new Error('PROMO_USED');
+    }
 
     // 1. Try to assign proxies if auto-provision wanted
     let assignedIds: string[] = [];
@@ -281,7 +305,7 @@ export async function POST(req: Request) {
       : fullyAssigned ? 'ACTIVE'
       : 'PROVISIONING';
     const finalActivated = finalStatus === 'ACTIVE' ? now : null;
-    const finalExpires = finalStatus === 'ACTIVE' ? new Date(now.getTime() + plan.durationDays * 86_400_000) : null;
+    const finalExpires = finalStatus === 'ACTIVE' ? new Date(now.getTime() + planTermMs(plan)) : null;
     const finalCredsSent = finalStatus === 'ACTIVE' ? now : null;
     const finalException = (wantsAutoProvision && !fullyAssigned)
       ? 'PAID_NOT_PROVISIONED' as const
@@ -300,7 +324,7 @@ export async function POST(req: Request) {
         region: plan.region,
         paymentStatus: isInstant ? 'PAID' : (paymentMethod === 'crypto' ? 'AWAITING' : 'PENDING'),
         status: finalStatus,
-        autoRenew: autoExtend,
+        autoRenew: promo ? false : autoExtend,
         autoProvision: plan.autoProvision,
         source: 'in-portal',
         activatedAt: finalActivated,
@@ -420,6 +444,9 @@ export async function POST(req: Request) {
   } catch (e: any) {
     if (e?.message === 'CAPACITY_EXHAUSTED') {
       return NextResponse.json({ error: 'Capacity unavailable for requested quantity' }, { status: 400 });
+    }
+    if (e?.message === 'PROMO_USED') {
+      return NextResponse.json({ error: PROMO_USED_COPY, promoUsed: true }, { status: 409 });
     }
     if (e instanceof InsufficientBalance) {
       return NextResponse.json({ error: 'Insufficient balance' }, { status: 400 });
@@ -684,8 +711,9 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
     // are refused before the charge (see the renewalClosed guard at the top of
     // handleRenewal); renewalBase additionally floors to `now` if a full term
     // from expiry would be wholly in the past, so no past-dated charged term.
-    const base = renewalBase(freshOrd.expiresAt, order.plan.durationDays, now);
-    const newExpiry = new Date(base.getTime() + order.plan.durationDays * 86_400_000);
+    const termMs = planTermMs(order.plan);
+    const base = renewalBaseMs(freshOrd.expiresAt, termMs, now);
+    const newExpiry = new Date(base.getTime() + termMs);
     await tx.order.update({
       where: { id: order.id },
       data: {

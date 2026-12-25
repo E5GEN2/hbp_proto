@@ -13,6 +13,9 @@ type Row = {
   region: string;
   pool: string;
   durationDays: number;
+  /** "30 days" / "1 hour" (lib/plan-term.ts termLabel). */
+  termText: string;
+  promo: boolean;
   price: number;
   quota: number;
   allocated: number;
@@ -98,10 +101,10 @@ export function PlansBulkTable({ plans }: { plans: Row[] }) {
             ) : plans.map(p => (
               <tr key={p.id} style={selected.has(p.id) ? { background: 'var(--accent-subtle)' } : undefined}>
                 <td className="col-chk"><span className={`chk ${selected.has(p.id) ? 'checked' : ''}`} onClick={() => toggle(p.id)} /></td>
-                <td className="col-text"><Link href={`/admin/plans/${p.id}`} className="td-link">{p.name}</Link></td>
+                <td className="col-text"><Link href={`/admin/plans/${p.id}`} className="td-link">{p.name}</Link>{p.promo && <> <span className="chip accent">Promo</span></>}</td>
                 <td className="col-text muted">{p.carrier} · {p.region}</td>
                 <td className="col-text muted">{p.pool}</td>
-                <td className="col-duration">{p.durationDays} days</td>
+                <td className="col-duration">{p.termText}</td>
                 <td className="col-money">{money(p.price)}</td>
                 <td className="col-num">{p.quota}</td>
                 <td className="col-num">{p.allocated}</td>

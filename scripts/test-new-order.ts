@@ -102,10 +102,10 @@ eq('comp is $0 regardless of usd discount', newOrderMoney(55, 0, 10, 1, 'comp'),
 
 // ---------- applyCustomExpiry ----------
 const future = new Date(now.getTime() + 5 * DAY);
-eq('no custom → full term', applyCustomExpiry(null, 30, now), { expiresAt: new Date(now.getTime() + 30 * DAY), usedCustom: false, stale: false });
-eq('future custom → used', applyCustomExpiry(future, 30, now), { expiresAt: future, usedCustom: true, stale: false });
-eq('past custom → stale fallback to full term', applyCustomExpiry(new Date(now.getTime() - DAY), 30, now), { expiresAt: new Date(now.getTime() + 30 * DAY), usedCustom: false, stale: true });
-eq('custom == now → stale', applyCustomExpiry(now, 30, now), { expiresAt: new Date(now.getTime() + 30 * DAY), usedCustom: false, stale: true });
+eq('no custom → full term', applyCustomExpiry(null, 30 * DAY, now), { expiresAt: new Date(now.getTime() + 30 * DAY), usedCustom: false, stale: false });
+eq('future custom → used', applyCustomExpiry(future, 30 * DAY, now), { expiresAt: future, usedCustom: true, stale: false });
+eq('past custom → stale fallback to full term', applyCustomExpiry(new Date(now.getTime() - DAY), 30 * DAY, now), { expiresAt: new Date(now.getTime() + 30 * DAY), usedCustom: false, stale: true });
+eq('custom == now → stale', applyCustomExpiry(now, 30 * DAY, now), { expiresAt: new Date(now.getTime() + 30 * DAY), usedCustom: false, stale: true });
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);

@@ -23,7 +23,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       select: { id: true, name: true, email: true, balance: true, clientDiscountPct: true },
       orderBy: { name: 'asc' }, take: 200,
     }),
-    prisma.plan.findMany({ where: { active: true, deletedAt: null }, orderBy: { name: 'asc' } }),
+    prisma.plan.findMany({ where: { active: true, deletedAt: null, promo: false }, orderBy: { name: 'asc' } }),
     prisma.order.groupBy({
       by: ['planId'],
       where: { status: { in: ['ACTIVE', 'PROVISIONING', 'SUSPENDED', 'NEW', 'PENDING_RENEWAL'] } },

@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { autoExtendChoiceFromUrl } from '@/lib/checkout-policy';
-import { planDisplayName } from '@/lib/catalog';
+import { planTitle, termLabel, isPromoPlan } from '@/lib/plan-term';
+import { planOpenToClients } from '@/lib/checkout-policy';
+import { promoUsedWhere } from '@/lib/promo';
 import { notFound, redirect } from 'next/navigation';
 import { getServerSession } from 'next-auth';
 import type { Prisma } from '@/generated/prisma/client';
@@ -45,7 +47,7 @@ export default async function CheckoutPage(
     searchParams: Promise<{
       duration?: string; qty?: string; autoExtend?: string; location?: string; step?: string;
       kind?: string; amount?: string; returnTo?: string;
-      resume?: string; renewOf?: string; ref?: string; exp?: string;
+      resume?: string; renewOf?: string; ref?: string; exp?: string; plan?: string;
       success?: string; renewed?: string;
     }>;
   }
@@ -91,7 +93,7 @@ export default async function CheckoutPage(
         <main style={{ padding: '24px 32px 32px', overflowY: 'auto' }}>
           <CheckoutSuccess
             orderId={order.id}
-            planLabel={planDisplayName(order.plan.durationDays)}
+            planLabel={planTitle(order.plan)}
             region={order.region}
             qty={order.qty}
             total={total}
@@ -307,6 +309,25 @@ export default async function CheckoutPage(
     // re-issue a policy-dead renewal charge via /api/checkout/repay
     // (renewal-policy PR; repay enforces the same rule server-side). New orders
     // are exempt (never activated). reviewPay above takes precedence.
+    // A trial is not renewed and cannot be bought again: no "Buy again" (it
+    // would point at a 0-day duration) — same panel as the renewOf branch.
+    if (!isNewOrder && isPromoPlan(resumeOrder.plan)) {
+      return (
+        <>
+          <ClientTopbar breadcrumb={[{ label: 'Orders', href: '/orders' }, { label: `Order ${resumeOrder.id}`, href: `/orders/${resumeOrder.id}` }, { label: 'Trial' }]} balance={Number(me.balance)} />
+          <main style={{ padding: 24, maxWidth: 720, margin: '0 auto' }}>
+            <div className="panel" style={{ padding: 24 }}>
+              <h2 style={{ marginTop: 0, color: 'var(--text)' }}>This order cannot be renewed</h2>
+              <p style={{ color: 'var(--muted)' }}>A trial is not renewed. Choose a regular plan to keep using a mobile proxy.</p>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Link href="/catalog" className="btn primary">Browse plans</Link>
+                <Link href={`/orders/${resumeOrder.id}`} className="btn ghost">View order</Link>
+              </div>
+            </div>
+          </main>
+        </>
+      );
+    }
     if (!isNewOrder) {
       const resumeTierGrace = await loadTierGraceHours();
       const resumeLive = await prisma.assignment.count({ where: { orderId: resumeOrder.id, releasedAt: null } });
@@ -356,7 +377,7 @@ export default async function CheckoutPage(
     const orderSummary = (
       <div style={{ width: '100%', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', background: 'var(--surface)', padding: '4px 0' }}>
         <div className="kv-row"><span className="kv-label">{isNewOrder ? 'Order' : 'Renews order'}</span><span className="kv-val mono">{resumeOrder.id}</span></div>
-        <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planDisplayName(resumeOrder.plan.durationDays)}</span></div>
+        <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planTitle(resumeOrder.plan)}</span></div>
         <div className="kv-row"><span className="kv-label">Location</span><span className="kv-val">{resumeOrder.region}</span></div>
         <div className="kv-row"><span className="kv-label">Quantity</span><span className="kv-val">{resumeOrder.qty}</span></div>
       </div>
@@ -385,6 +406,7 @@ export default async function CheckoutPage(
               initial={direct ? toPanelData(direct) : null}
               expiredMode={!direct}
               renewal={!isNewOrder}
+              trial={isNewOrder && isPromoPlan(resumeOrder.plan)}
             >
               {orderSummary}
               {cardActions}
@@ -515,6 +537,9 @@ export default async function CheckoutPage(
       // "Buy again" points at a NEW checkout of the same plan terms (no
       // renewOf) — a fresh order with fresh proxies, since the old one is done.
       const buyAgainHref = `/checkout?duration=${renewalOrder.plan.durationDays}&qty=${renewalOrder.qty}&location=${encodeURIComponent(renewalOrder.region)}`;
+      // A trial is not renewed and cannot be bought a second time — the way
+      // forward is a regular plan (no "Buy again" of the trial itself).
+      const trialOrder = isPromoPlan(renewalOrder.plan);
       return (
         <>
           <ClientTopbar title="Checkout" balance={Number(me.balance)} />
@@ -524,6 +549,8 @@ export default async function CheckoutPage(
               <p style={{ color: 'var(--muted)' }}>
                 {renewalOrder.status === 'CANCELLED'
                   ? 'The order was cancelled.'
+                  : trialOrder
+                    ? 'A trial is not renewed. Choose a regular plan to keep using a mobile proxy.'
                   : renewPastGrace
                     ? 'This order has fully expired and its proxies were released. Buy a new order to get fresh proxies.'
                     : 'Renewals are not available for this plan.'}
@@ -533,10 +560,10 @@ export default async function CheckoutPage(
                     fresh purchase, so it doesn't depend on the plan's renewal
                     flag. Offered whenever the order is past grace, matching the
                     OrdersList / order-detail affordance. */}
-                {renewPastGrace && (
-                  <Link href={buyAgainHref} className="btn primary">Buy again</Link>
-                )}
-                <Link href={`/orders/${renewalOrder.id}`} className={renewPastGrace ? 'btn ghost' : 'btn primary'}>View order</Link>
+                {trialOrder
+                  ? <Link href="/catalog" className="btn primary">Browse plans</Link>
+                  : renewPastGrace && <Link href={buyAgainHref} className="btn primary">Buy again</Link>}
+                <Link href={`/orders/${renewalOrder.id}`} className={renewPastGrace || trialOrder ? 'btn ghost' : 'btn primary'}>View order</Link>
               </div>
             </div>
           </main>
@@ -556,7 +583,56 @@ export default async function CheckoutPage(
   // NB: plan.description is deliberately NOT surfaced here — it's an internal
   // admin-notes field and must never reach the client bundle.
   let planSummaries: { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number; autoRenewDefault: boolean }[];
-  if (renewalOrder) {
+  // ── Promo plan (Trial): /checkout?plan=<id> ──────────────────────────────
+  // A trial has no duration card, so it is addressed by its plan id (the site
+  // banner links here). One per account: an account that already used it sees
+  // a clear panel instead of a form the server would refuse.
+  let trial: { termLabel: string } | null = null;
+  const promoPlanId = !renewalOrder && searchParams.plan ? searchParams.plan : null;
+  if (promoPlanId) {
+    const [promoPlan, liveRegionItems] = await Promise.all([
+      prisma.plan.findUnique({ where: { id: promoPlanId } }),
+      prisma.catalogItem.findMany({ where: { kind: 'REGION', enabled: true }, select: { value: true } }),
+    ]);
+    const open = !!promoPlan && isPromoPlan(promoPlan) && planOpenToClients(promoPlan, new Set(liveRegionItems.map(r => r.value)));
+    const used = open ? await prisma.order.findFirst({ where: promoUsedWhere(me.id, promoPlan!.id), orderBy: { createdAt: 'desc' }, select: { id: true, status: true } }) : null;
+    // An unpaid trial order is still open: finish or cancel it on its own page.
+    if (used && used.status === 'NEW') redirect(`/checkout?resume=${used.id}`);
+    if (!open || used) {
+      return (
+        <>
+          <ClientTopbar title="Checkout" balance={Number(me.balance)} />
+          <main style={{ padding: 24 }}>
+            <div className="panel" style={{ padding: 24, maxWidth: 640 }}>
+              <h2 style={{ marginTop: 0, color: 'var(--text)' }}>{used ? 'Trial already used' : 'This offer is not available'}</h2>
+              <p style={{ color: 'var(--muted)' }}>
+                {used
+                  ? <>The trial is limited to one per account, and it was used on this account (order {used.id}). Choose a regular plan to continue.</>
+                  : <>This trial is not on sale right now. Our regular plans are available in the catalog.</>}
+              </p>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Link href="/catalog" className="btn primary">Browse plans</Link>
+                {used && <Link href={`/orders/${used.id}`} className="btn">View order</Link>}
+              </div>
+            </div>
+          </main>
+        </>
+      );
+    }
+    const p = promoPlan!;
+    const allocation = await allocatedByPlan([p.id]);
+    trial = { termLabel: termLabel(p) };
+    planSummaries = [{
+      id: p.id,
+      name: p.name,
+      region: p.region,
+      carrier: p.carrier,
+      price: purchaseUnitPrice(Number(p.price), me.clientDiscountPct),
+      autoProvision: p.autoProvision,
+      available: Math.max(0, p.availableQuota - (allocation.get(p.id) ?? 0)),
+      autoRenewDefault: false,
+    }];
+  } else if (renewalOrder) {
     // Single "plan" = the original order's terms; the seats are already held.
     // Price carries the plan's renewal discount (audit B-6) — the same helper
     // the server charge paths use, so the summary matches the charge.
@@ -574,7 +650,8 @@ export default async function CheckoutPage(
   } else {
     const [allPlans, liveRegionItems] = await Promise.all([
       prisma.plan.findMany({
-        where: { durationDays: duration, active: true, visibility: 'PUBLIC', deletedAt: null },
+        // Never a promo plan: a trial is reached by ?plan=<id> only.
+        where: { durationDays: duration, active: true, visibility: 'PUBLIC', deletedAt: null, promo: false },
         orderBy: { price: 'asc' },
       }),
       prisma.catalogItem.findMany({ where: { kind: 'REGION', enabled: true }, select: { value: true } }),
@@ -688,6 +765,7 @@ export default async function CheckoutPage(
           renewalDiscount={renewalOrder ? (() => { const rp = renewalPricing(renewalOrder.plan, renewalOrder, me); return { label: rp.label, total: rp.total }; })() : null}
           clientDiscount={!renewalOrder && me.clientDiscountPct ? { label: `−${me.clientDiscountPct}%` } : null}
           allSoldOut={allSoldOut}
+          trial={trial}
         />
       </main>
     </>

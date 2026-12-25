@@ -8,12 +8,14 @@ import { Modal } from '@/components/ui/Modal';
 import { fmtAdminStamp } from '@/lib/date';
 import { money } from '@/lib/money';
 import * as CA from '@/lib/ui-actions/client-actions';
-import { canRenewNow, expiryInfo, expiryLabel, expiryTone, needsRenewal, renewalChip, type PayHold } from '@/lib/expiry';
+import { canRenewNow, expiryInfo, expiryLabel, expiryTone, needsRenewal, renewalChip, trialExpiryLabel, TRIAL_NEXT_HREF, TRIAL_NEXT_LABEL, type PayHold } from '@/lib/expiry';
 
 export type OrderRow = {
   id: string;
   planLabel: string;
   planDurationDays: number;
+  /** Promo plan (Trial): not renewed, no grace — see lib/expiry.ts. */
+  trial: boolean;
   region: string;
   qty: number;
   amount: number;
@@ -42,7 +44,7 @@ function tabGroups(o: OrderRow, now: number): Tab[] {
   const groups: Tab[] = [];
   if (o.status === 'ACTIVE' || o.status === 'NEW' || o.status === 'PROVISIONING') {
     groups.push('active');
-    if (needsRenewal(o.status, o.expiresAt, now)) groups.push('expiring');
+    if (needsRenewal(o.status, o.expiresAt, now, o.trial)) groups.push('expiring');
   } else if (o.status === 'EXPIRED' || o.status === 'CANCELLED') {
     groups.push('past');
   }
@@ -223,13 +225,16 @@ function OrderCard({
   // One rule for the tab, the chip, the day label and the Renew button
   // (lib/expiry.ts, audit CLI-03).
   const x = expiryInfo(o.expiresAt, now);
-  const b = { tone: expiryTone(x, o.status === 'ACTIVE' ? o.payHold : ''), label: expiryLabel(o.status, x, o.payHold) };
+  // A trial counts minutes and is never "Expiring" / "Due" (it is not renewed).
+  const b = o.trial
+    ? { tone: '' as const, label: trialExpiryLabel(o.status, x) }
+    : { tone: expiryTone(x, o.status === 'ACTIVE' ? o.payHold : ''), label: expiryLabel(o.status, x, o.payHold) };
   const chip = renewalChip(x, o.payHold);
   // Past the end date a payment hold replaces the Renew button: the chip and
   // the label say why ("Confirming" / "Underpaid"). Everywhere else the button
   // stays as before and the server's refusal text is the explanation.
   const renewBlocked = o.payHold !== '' && !!x?.past;
-  const expiringSoon = needsRenewal(o.status, o.expiresAt, now);
+  const expiringSoon = needsRenewal(o.status, o.expiresAt, now, o.trial);
   const statusLower = o.status.toLowerCase();
   const payLower = o.paymentStatus.toLowerCase();
   const isPaid = PAID.includes(o.paymentStatus);
@@ -268,8 +273,16 @@ function OrderCard({
     ) : null;
 
   let actions: ReactNode;
-  const expiringActive = canRenewNow(o.status, o.expiresAt, now, renewBlocked);
-  if (o.status === 'EXPIRED' && o.pastGrace) {
+  const expiringActive = canRenewNow(o.status, o.expiresAt, now, renewBlocked, o.trial);
+  if (o.trial && o.status === 'EXPIRED') {
+    // An ended trial is not renewed and cannot be bought a second time: the
+    // next step is a regular plan.
+    actions = (
+      <Link className="btn primary" href={TRIAL_NEXT_HREF} onClick={stop}>
+        {TRIAL_NEXT_LABEL}
+      </Link>
+    );
+  } else if (o.status === 'EXPIRED' && o.pastGrace) {
     // Grace window is over — its proxies were released, so a contiguous renewal
     // is no longer possible. "Buy again" opens a fresh checkout of the same
     // plan terms (no renewOf) for a new order with new proxies.
@@ -332,6 +345,7 @@ function OrderCard({
             ) : (
               <span className={`chip ${statusLower}`}>{cap(statusLower)}</span>
             )}
+            {o.trial && <span className="chip accent">Trial</span>}
             {!isPaid && o.status !== 'CANCELLED' && <span className={`chip ${payLower}`}>{cap(payLower)}</span>}
             {o.autoRenew && o.status === 'ACTIVE' && !expiringSoon && (
               <span className="chip muted" title="Auto-renew on">

@@ -16,6 +16,43 @@
 // and the rate float, instead of the flaky per-coin minimum. Owner: $10.
 export const CRYPTO_MIN_USD = 10;
 
+// ── Promo plan (Trial, e.g. $1) ────────────────────────────────────────────
+// A promo purchase is below the flat floor above, so it may be paid in crypto
+// only with the coins that NOWPayments accepted for a $1 charge when probed on
+// the live merchant account (owner decision 2026-12-25: narrow the coin list
+// by "a $1 payment is possible"). The list is MEASURED, never guessed — see
+// odatai-docs for the probe date and result. Empty list = a promo plan is paid
+// from balance only. NOWPayments minimums move with network fees: a listed
+// coin can still be refused at create time, and the client then sees the
+// processor's message and can pick another coin or pay from balance.
+export const PROMO_CRYPTO_FLOOR_USD = 1;
+export const PROMO_COINS: readonly string[] = [];
+
+/** Coins a promo purchase of `totalUsd` may be paid with. */
+export function promoCoins(totalUsd: number): NpCoin[] {
+  if (totalUsd >= CRYPTO_MIN_USD) return NP_COINS;
+  if (totalUsd < PROMO_CRYPTO_FLOOR_USD) return [];
+  return NP_COINS.filter(c => PROMO_COINS.includes(c.code));
+}
+
+/** May this crypto charge be created? `promo` = the plan is a promo plan. */
+export function cryptoAmountAllowed(code: string, totalUsd: number, promo: boolean): boolean {
+  if (totalUsd >= CRYPTO_MIN_USD) return true;
+  if (!promo) return false;
+  return promoCoins(totalUsd).some(c => c.code === code.toUpperCase());
+}
+
+/** The refusal shown when cryptoAmountAllowed is false. */
+export function cryptoMinCopy(totalUsd: number, promo: boolean, canChangeQty = true): string {
+  // An existing order (repay) has a fixed quantity — no advice to change it.
+  if (!promo) return canChangeQty
+    ? `Minimum crypto payment is $${CRYPTO_MIN_USD}. Pay from balance or increase the quantity.`
+    : `Minimum crypto payment is $${CRYPTO_MIN_USD}. Pay from balance instead.`;
+  return promoCoins(totalUsd).length === 0
+    ? 'This trial can be paid from your balance only — the amount is below the minimum of every cryptocurrency.'
+    : 'This cryptocurrency cannot be used for an amount this small — pick one of the coins offered for the trial, or pay from balance.';
+}
+
 export type NpCoin = {
   code: string;    // NP ticker (lowercased in API calls)
   family: string;  // COIN_FAMILIES key

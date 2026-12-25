@@ -7,6 +7,17 @@ import { passwordChecklist, passwordPolicyError } from '@/lib/password-policy';
 import { safeReturn } from '@/lib/safe-return';
 import { acquisitionTag } from '@/lib/acquisition';
 
+// What the visitor is about to buy, read from the checkout ?return link, so a
+// visitor sent here from an ad or the Telegram bot sees the offer above the form.
+function orderSummary(ret: string): string | null {
+  const q = new URLSearchParams(ret.split('?')[1] ?? '');
+  if (!ret.startsWith('/checkout')) return null;
+  if (q.get('plan') === 'PLAN-VERI-TRIAL-1H') return '1 hour of a dedicated US 5G mobile proxy — $1';
+  const d = q.get('duration');
+  const byDays: Record<string, string> = { '7': '7 days — $19', '30': '30 days — $55', '90': '90 days — $149' };
+  return d && byDays[d] ? `Dedicated US 5G mobile proxy, ${byDays[d]}` : null;
+}
+
 function RegisterForm() {
   const router = useRouter();
   const params = useSearchParams();
@@ -65,6 +76,12 @@ function RegisterForm() {
 
   return (
     <div className="auth-card">
+      {orderSummary(ret) && (
+        <div style={{ marginBottom: 16, padding: '12px 14px', borderRadius: 10, background: 'var(--surface-2, rgba(0,0,0,0.04))', fontSize: 13.5, lineHeight: 1.45 }}>
+          <div style={{ fontWeight: 600 }}>Your order: {orderSummary(ret)}</div>
+          <div style={{ color: 'var(--muted)', marginTop: 4 }}>Create an account, enter the 6-digit code we email you, then pay by card or crypto. Takes about a minute; the proxy login appears right after payment.</div>
+        </div>
+      )}
       <div className="auth-title">Create account</div>
       <form className="auth-form" onSubmit={onSubmit}>
         <div className="form-row">

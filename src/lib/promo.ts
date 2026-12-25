@@ -75,4 +75,56 @@ export function promoHeadlineText(plan: TermPlan & { promoHeadline?: string | nu
   return `Try a 5G mobile proxy for ${termLabel(plan)}`;
 }
 
+// ── Site banner (pure part; the query lives in lib/promo-banner.ts) ─────────
+/** What every banner surface shows. One source, so the public rail, the auth
+ *  rail and the portal bar always name the offer the same way. */
+export type ActivePromo = {
+  planId: string;
+  text: string;       // sentence without the price, e.g. "Try a 5G mobile proxy for 1 hour"
+  price: string;      // formatted, e.g. "$1"
+  termLabel: string;  // "1 hour"
+};
+
+/** The banner is shown only while the offer can really be bought: plan active,
+ *  public, not deleted, in an enabled location, not marked sold out, and with
+ *  a free seat. So it appears on activation and disappears on disable or
+ *  sell-out with no separate switch. */
+export function promoBannerVisible(
+  plan: { promo: boolean; active: boolean; deletedAt: Date | null; visibility: string; region: string; availableQuota: number; capacityState?: string | null },
+  liveRegions: ReadonlySet<string>,
+  heldSeats: number,
+): boolean {
+  return plan.promo && plan.active && !plan.deletedAt && plan.visibility === 'PUBLIC'
+    && liveRegions.has(plan.region) && plan.capacityState !== 'SOLD_OUT'
+    && plan.availableQuota - heldSeats > 0;
+}
+
+export const promoCheckoutPath = (planId: string) => `/checkout?plan=${encodeURIComponent(planId)}`;
+/** Signed-out visitors go through the existing return-aware sign-in flow. */
+export const promoGuestHref = (planId: string, page: '/login' | '/register' = '/login') =>
+  `${page}?return=${encodeURIComponent(promoCheckoutPath(planId))}`;
+
+/** localStorage key that remembers a dismissed banner. The VALUE is the plan
+ *  id, so a new promo plan shows again. */
+export const PROMO_DISMISS_KEY = 'odatai.promo.dismissed';
+
+const escHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** The public-site rail (landing, Plans section under the cards). Markup only — styles are `.promo-rail*` in
+ *  globals.css. The inline script hides a dismissed rail before first paint;
+ *  the close button is wired in MarketingView. */
+export function renderPromoRailHtml(p: ActivePromo): string {
+  const id = escHtml(p.planId);
+  return (
+    `<div class="promo-rail promo-rail--plans" data-promo-rail="${id}" role="region" aria-label="Trial offer">` +
+    `<span class="promo-rail__tag">Trial</span>` +
+    `<span class="promo-rail__text"><span class="promo-rail__long">${escHtml(p.text)}</span><span class="promo-rail__short">${escHtml(p.termLabel)}</span></span>` +
+    `<b class="promo-rail__price">— ${escHtml(p.price)}</b>` +
+    `<a class="promo-rail__cta" href="${escHtml(promoGuestHref(p.planId))}"><span class="promo-rail__long">Start trial</span><span class="promo-rail__short">Start</span> <span class="arr">→</span></a>` +
+    `<button type="button" class="promo-rail__close" aria-label="Dismiss the trial offer">×</button>` +
+    `</div>` +
+    `<script>try{if(localStorage.getItem(${JSON.stringify(PROMO_DISMISS_KEY)})===${JSON.stringify(p.planId).replace(/</g, '\\u003c')}){document.currentScript.previousElementSibling.hidden=true}}catch(e){}</script>`
+  );
+}
+
 export { isPromoPlan };

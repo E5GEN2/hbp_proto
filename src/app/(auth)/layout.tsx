@@ -3,6 +3,11 @@ import { Suspense } from 'react';
 import { BRAND_NAME } from '@/lib/brand';
 import { SiteLogo } from './SiteLogo';
 import { SiteBacklink } from './SiteBacklink';
+import { getActivePromo } from '@/lib/promo-banner';
+import { AuthPromoRail } from '@/components/promo/PromoBanner';
+
+// The trial rail reads the active promo plan at request time.
+export const dynamic = 'force-dynamic';
 
 // Group default title (login + forgot/reset/verify inherit it). Register overrides
 // via its own nested layout. Brand comes from the env-driven config so the future
@@ -13,7 +18,8 @@ export const metadata: Metadata = { title: `Sign in — ${BRAND_NAME}` };
 // the Comet logo pill at the top (same place as the site nav), an optional
 // back-to-site link, and the auth card centred. (Demo credentials card removed
 // for launch — owner ask 2026-07-29.)
-export default function AuthLayout({ children }: { children: React.ReactNode }) {
+export default async function AuthLayout({ children }: { children: React.ReactNode }) {
+  const promo = await getActivePromo();
   return (
     <div className="theme-client auth-page">
       {/* Same font the marketing site loads — the Comet logo SVG text is set in
@@ -31,6 +37,13 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           <SiteBacklink />
         </Suspense>
       </header>
+      {promo && (
+        <div className="auth-promo">
+          <Suspense fallback={null}>
+            <AuthPromoRail promo={promo} />
+          </Suspense>
+        </div>
+      )}
       <main className="auth-main">{children}</main>
     </div>
   );

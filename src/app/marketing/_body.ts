@@ -162,6 +162,7 @@ const TEMPLATE = `<!-- ============ SHARED LOGO MARK ============ -->
       <div class="gridfrag gridfrag--starter" aria-hidden="true"></div>
       @@PLAN_CARDS@@
     </div>
+    @@PROMO_RAIL@@
 
     <div aria-hidden="true" style="height: 56px;"></div>
 
@@ -445,13 +446,16 @@ const TEMPLATE = `<!-- ============ SHARED LOGO MARK ============ -->
   </div>
 </dialog>`;
 
-export function renderMarketingBody(opts: { promo: string; signInHref: string; planCards: string }): string {
+export function renderMarketingBody(opts: { promo: string; promoRail: string; signInHref: string; planCards: string }): string {
   return TEMPLATE
-    .replace('@@PROMO@@', () => opts.promo)
     .replace('@@SIGNIN@@', () => opts.signInHref)
     .replace('@@PLAN_CARDS@@', () => opts.planCards)
     // Brand is env-driven (src/lib/brand.ts) so one codebase serves both market
     // sites: the logo wordmark (2×) + legal prose read the deployment's brand.
     .replace(/@@BRAND_WORDMARK@@/g, () => BRAND_WORDMARK)
-    .replace(/@@BRAND_FULL@@/g, () => BRAND_FULL);
+    .replace(/@@BRAND_FULL@@/g, () => BRAND_FULL)
+    // Admin-written text goes in LAST, so a token typed into it is never
+    // taken for a template slot.
+    .replace('@@PROMO@@', () => opts.promo)
+    .replace('@@PROMO_RAIL@@', () => opts.promoRail);
 }

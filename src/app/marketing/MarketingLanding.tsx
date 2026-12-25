@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma';
 import { buildPlanCardsHtml, collapseLiveByDuration } from '@/lib/plan-tiers';
 import { fullySoldOutDurations } from '@/lib/plan-availability';
 import { getAnnouncement, renderPromoHtml } from '@/lib/announcement';
+import { getActivePromo } from '@/lib/promo-banner';
+import { renderPromoRailHtml } from '@/lib/promo';
 import { renderMarketingBody } from './_body';
 import { MarketingView } from './MarketingView';
 
@@ -44,9 +46,13 @@ export async function MarketingLanding() {
     }) ||
     '<p style="grid-column:1/-1; text-align:center; color:var(--slate); padding:24px 0">Plans are being updated — please check back soon.</p>';
 
-  const announcement = await getAnnouncement();
+  // The trial rail (active promo plan) sits in the Plans section, under the
+  // plan cards and as wide as the three cards (owner decision 2026-12-25).
+  // The nav announcement stays the admin's own setting.
+  const [announcement, activePromo] = await Promise.all([getAnnouncement(), getActivePromo()]);
   const html = renderMarketingBody({
     promo: renderPromoHtml(announcement),
+    promoRail: activePromo ? renderPromoRailHtml(activePromo) : '',
     signInHref: SIGNIN_HREF,
     planCards,
   });

@@ -139,6 +139,9 @@ export function CheckoutFlow({
   // land here instead of transient wizard state, so reload/Back shows the
   // confirmation, not a blank buy form.
   const successUrl = (id: string) => `/checkout?success=${id}${renewOf ? '&renewed=1' : ''}`;
+  // A trial purchase makes a full request: the client layout must re-run so
+  // the trial bar (computed there) is gone on the pages that follow.
+  const goSuccess = (id: string) => { if (trial) window.location.assign(successUrl(id)); else router.replace(successUrl(id)); };
 
   async function placeOrder(method: 'balance' | 'crypto' | 'card', opts?: { confirmDuplicate?: boolean }) {
     setBusy(true); setErr(null);
@@ -210,7 +213,7 @@ export function CheckoutFlow({
       // Instant balance/card → the addressable confirmation URL (not transient
       // wizard state). replace() drops the wizard from history so Back doesn't
       // return to a re-submittable form.
-      router.replace(successUrl(j.orderId));
+      goSuccess(j.orderId);
     } catch (e: any) {
       setErr(e.message);
       setStep('failed');
@@ -226,7 +229,7 @@ export function CheckoutFlow({
         body: JSON.stringify({ orderId }),
       });
       if (!r.ok) throw new Error('Confirmation failed');
-      if (orderId) router.replace(successUrl(orderId));
+      if (orderId) goSuccess(orderId);
     } catch (e: any) { setErr(e.message); setStep('failed'); }
     finally { setBusy(false); }
   }
@@ -500,7 +503,7 @@ export function CheckoutFlow({
           pay={payData}
           amountUsd={total}
           title="Complete your payment"
-          onSettled={() => orderId && router.replace(successUrl(orderId))}
+          onSettled={() => orderId && goSuccess(orderId)}
           onRegenerate={regenerate}
           regenerating={regenBusy}
         >

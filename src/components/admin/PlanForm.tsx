@@ -1,4 +1,5 @@
 'use client';
+import { PROMO_HEADLINE_MAX } from '@/lib/promo';
 import type { ReactNode } from 'react';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
@@ -38,7 +39,7 @@ const DEFAULTS: PlanInput = {
   protocols: 'HTTP, SOCKS5', rotation: 'Sticky', traffic: 'Unlimited', active: true,
   autoProvision: true, autoRenewDefault: true, renewalAllowed: true, preRenewalReminderHours: null,
   renewalDiscountPct: 0, lowCapacityThresholdPct: null,
-  promo: false, termHours: null,
+  promo: false, termHours: null, promoHeadline: '',
 };
 
 // Create-mode initial: text/number/select fields empty (Choose… / placeholder),
@@ -48,7 +49,7 @@ const CREATE_BLANK: Record<string, unknown> = {
   durationDays: '', price: '', currency: 'USD', availableQuota: '', protocols: '', rotation: '', traffic: '',
   active: true, autoProvision: true, autoRenewDefault: true, renewalAllowed: true,
   preRenewalReminderHours: '', renewalDiscountPct: '', lowCapacityThresholdPct: null,
-  promo: false, termHours: '',
+  promo: false, termHours: '', promoHeadline: '',
 };
 
 const CAP_LABEL: Record<string, string> = { 'sold-out': 'Sold out', low: 'Low availability', available: 'Available' };
@@ -98,6 +99,7 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
       durationDays: form.promo ? 0 : num(form.durationDays),
       promo: !!form.promo,
       termHours: form.promo ? (form.termHours === '' || form.termHours == null ? null : num(form.termHours)) : null,
+      promoHeadline: form.promo ? (String(form.promoHeadline ?? '').trim() || null) : null,
       price: num(form.price),
       availableQuota: num(form.availableQuota),
       preRenewalReminderHours: form.preRenewalReminderHours === '' || form.preRenewalReminderHours == null ? null : num(form.preRenewalReminderHours),
@@ -223,6 +225,15 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
             {isPromo
               ? <>Promo plan (Trial): one per account, one proxy, no renewal, no grace period. Clients buy it at <span className="mono">/checkout?plan={planId}</span>. The plan type cannot be changed after creation.</>
               : <>Regular plan, sold in days. The plan type cannot be changed after creation.</>}
+          </div>
+        )}
+        {isPromo && (
+          <div className="form-field" style={{ marginTop: 12 }}>
+            <div className="form-label">Banner text<span className="help-tip" data-tip="The sentence shown in the trial banner on the public site, the sign-in pages and the client portal. The price is added automatically. Leave empty for the default text. Up to 80 characters.">i</span></div>
+            <input className="form-input" type="text" maxLength={PROMO_HEADLINE_MAX} value={String(form.promoHeadline ?? '')} onChange={e => set('promoHeadline', e.target.value)} placeholder={`Try a 5G mobile proxy for ${Number(form.termHours) > 0 ? `${Number(form.termHours)} ${Number(form.termHours) === 1 ? 'hour' : 'hours'}` : '1 hour'}`} />
+            <div className="help-text" style={{ margin: '6px 0 0' }}>
+              The banner is shown while this plan is active, public and has free seats: on the site under the plan cards, on the sign-in pages and at the top of the client portal. It hides by itself when the plan is disabled or sold out. A client who used the trial does not see it in the portal.
+            </div>
           </div>
         )}
       </div>

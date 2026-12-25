@@ -6,6 +6,8 @@ import { ClientSidebar } from '@/components/client/Sidebar';
 import { MobileNavProvider } from '@/components/ui/MobileNav';
 import { TipFloater } from '@/components/ui/TipFloater';
 import { TelegramCta } from '@/components/client/TelegramCta';
+import { getPromoForClient } from '@/lib/promo-banner';
+import { PortalPromoBar } from '@/components/promo/PromoBanner';
 
 // All client pages need session + DB at request time
 export const dynamic = 'force-dynamic';
@@ -23,6 +25,8 @@ export default async function ClientLayout({ children }: { children: React.React
     select: { id: true, name: true, email: true, tier: true, balance: true },
   });
   if (!me) redirect('/login');
+  // Trial offer: only for a client who has not used it (null otherwise).
+  const promo = await getPromoForClient(me.id);
 
   return (
     <div className="theme-client portal-canvas" style={{ minHeight: '100vh', display: 'flex' }}>
@@ -40,6 +44,7 @@ export default async function ClientLayout({ children }: { children: React.React
         <TipFloater />
         <ClientSidebar user={{ name: me.name, email: me.email, tier: me.tier }} />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          {promo && <PortalPromoBar promo={promo} />}
           {children}
         </div>
       </MobileNavProvider>

@@ -3,7 +3,7 @@
 import {
   xgodoRef, xgodoLinkId, xgodoRotateUrl, nextResetStep, RESET_STEPS, RESET_DONE,
   releasedProxyData, resetDoneData, resetDue, resetState, RESET_FAST_ATTEMPTS, RESET_FAST_MS, RESET_SLOW_MS,
-  resetLeased, resetQueueWhere, needsResetBeforePool, manualOptions, xgodoLinkShapeError, DETACH_STEP,
+  resetLeased, resetQueueWhere, needsResetBeforePool, manualOptions, xgodoLinkShapeError,
   RESET_LEASE_MS, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS,
 } from '../src/lib/upstream/reset-rules';
 type R = Record<string, unknown>;
@@ -35,10 +35,11 @@ eq('another login shape → manual', xgodoRef({ username: 'user_1', rotationUrl:
 eq('Xgodo login with a foreign link → manual', xgodoRef({ username: 'abcd12345678', rotationUrl: 'https://iproxy.online/api-rt/changeip/x/y' }), null);
 
 // ── step order ─────────────────────────────────────────────────────────────
-eq('steps in order', [0, 1, 2, 3].map(nextResetStep), ['password', 'link', 'detach', 'attach']);
+eq('steps in order', [0, 1, 2].map(nextResetStep), ['password', 'link', 'cut']);
 eq('nothing after the last', [nextResetStep(RESET_DONE), nextResetStep(9), nextResetStep(-1)], [null, null, null]);
-eq('the password changes before the sessions are cut', RESET_STEPS.indexOf('password') < RESET_STEPS.indexOf('detach'), true);
-eq('attach is last', RESET_STEPS[RESET_STEPS.length - 1], 'attach');
+eq('the password changes before the sessions are cut (else the old password re-opens them)', RESET_STEPS.indexOf('password') < RESET_STEPS.indexOf('cut'), true);
+eq('the cut goes through the NEW link: link before cut, cut is last', [RESET_STEPS.indexOf('link') < RESET_STEPS.indexOf('cut'), RESET_STEPS[RESET_STEPS.length - 1]], [true, 'cut']);
+eq('three provider steps', RESET_DONE, 3);
 
 // ── what a release writes ──────────────────────────────────────────────────
 const now = new Date('2026-12-26T10:00:00Z');
@@ -85,13 +86,12 @@ eq('reset before the last rental → reset first', needsResetBeforePool(rel, new
 eq('reset after the last rental → may return', needsResetBeforePool(rel, new Date(rel.getTime() + 1)), false);
 
 // ── what an admin may do by hand ───────────────────────────────────────────
-eq('detach is the third call', DETACH_STEP, 2);
 eq('not an Xgodo proxy → the admin closes it; no override needed', manualOptions({ xgodo: false, canRun: false, step: 0 }), { close: true, handover: false, override: false });
 eq('Xgodo, untouched, token set → admin may change the password, system does the rest; override exists', manualOptions({ xgodo: true, canRun: true, step: 0 }), { close: false, handover: true, override: true });
-eq('Xgodo, system already changed the password → no handover (nothing to change by hand)', [1, 2, 3].map(step => manualOptions({ xgodo: true, canRun: true, step }).handover), [false, false, false]);
-eq('Xgodo is NEVER a plain close — whatever the token state (a detached proxy must not reach the pool by a click)', [0, 1, 2, 3].flatMap(step => [true, false].map(canRun => manualOptions({ xgodo: true, canRun, step }).close)), Array(8).fill(false));
-eq('Xgodo without a token → only the override (stays released)', manualOptions({ xgodo: true, canRun: false, step: 3 }), { close: false, handover: false, override: true });
-eq('the system already worked on it, then an Edit made it look non-Xgodo → still no plain close, no handover', [1, 2, 3].map(step => manualOptions({ xgodo: false, canRun: false, step })), Array(3).fill({ close: false, handover: false, override: true }));
+eq('Xgodo, system already changed the password → no handover (nothing to change by hand)', [1, 2].map(step => manualOptions({ xgodo: true, canRun: true, step }).handover), [false, false]);
+eq('Xgodo is NEVER a plain close — whatever the token state (a detached proxy must not reach the pool by a click)', [0, 1, 2].flatMap(step => [true, false].map(canRun => manualOptions({ xgodo: true, canRun, step }).close)), Array(6).fill(false));
+eq('Xgodo without a token → only the override (stays released)', manualOptions({ xgodo: true, canRun: false, step: 2 }), { close: false, handover: false, override: true });
+eq('the system already worked on it, then an Edit made it look non-Xgodo → still no plain close, no handover', [1, 2].map(step => manualOptions({ xgodo: false, canRun: false, step })), Array(2).fill({ close: false, handover: false, override: true }));
 
 // ── a rotation link that would silently unlink the proxy ───────────────────
 eq('canonical link ok', xgodoLinkShapeError(`https://xgodo.com/ip-rotate/${LINK}`), null);
@@ -155,17 +155,19 @@ eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', 
   eq('password rotate without a password is an error, not a silent success', (await rejects(() => X.rotatePassword('abcd12345678')))?.retryable, false);
 
   answer = () => ({ status: 200, json: { success: true, link: { id: 'b'.repeat(24), url: `https://xgodo.com/ip-rotate/${'b'.repeat(24)}` } } });
-  eq('link rotate', await X.rotateLink(LINK), { id: 'b'.repeat(24), url: `https://xgodo.com/ip-rotate/${'b'.repeat(24)}` });
+  eq('link rotate (answer without a device id)', await X.rotateLink(LINK), { id: 'b'.repeat(24), url: `https://xgodo.com/ip-rotate/${'b'.repeat(24)}`, deviceId: null });
+  answer = () => ({ status: 200, json: { success: true, link: { id: 'b'.repeat(24), device_id: 'dev-9', url: `https://xgodo.com/ip-rotate/${'b'.repeat(24)}` } } });
+  eq('link rotate tells which phone the link belongs to', (await X.rotateLink(LINK)).deviceId, 'dev-9');
 
   answer = () => ({ status: 404, json: { success: false, message: 'Link not found' } });
   const e404 = await rejects(() => X.rotateLink(LINK));
   eq('404 is final and keeps the provider text', [e404?.status, e404?.retryable, /Link not found/.test(e404?.message ?? '')], [404, false, true]);
   answer = () => ({ status: 502, json: { success: false, message: 'Gost orchestrator unreachable' } });
-  eq('502 can be retried', (await rejects(() => X.detachConnection('abcd12345678')))?.retryable, true);
+  eq('502 can be retried', (await rejects(() => X.removeWhitelist('abcd12345678', '1.2.3.4')))?.retryable, true);
   answer = () => ({ status: 429, json: { message: 'slow down' } });
-  eq('429 can be retried', (await rejects(() => X.attachConnection('abcd12345678', 'dev-1')))?.retryable, true);
+  eq('429 can be retried', (await rejects(() => X.listWhitelist('abcd12345678')))?.retryable, true);
   answer = () => ({ status: 200, json: { success: false, message: 'nope' } });
-  eq('HTTP 200 with success:false is an error', (await rejects(() => X.detachConnection('abcd12345678'))) instanceof X.XgodoError, true);
+  eq('HTTP 200 with success:false is an error', (await rejects(() => X.removeWhitelist('abcd12345678', '1.2.3.4'))) instanceof X.XgodoError, true);
   answer = () => ({ status: 200, throwIt: true });
   const eNet = await rejects(() => X.listWhitelist('abcd12345678'));
   eq('no answer → retryable, no secret in the text', [eNet?.retryable, /tok-test/.test(eNet?.message ?? '')], [true, false]);
@@ -179,10 +181,10 @@ eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', 
   // HTTP 200 without JSON (a maintenance page) is not a success
   let page = '<html>maintenance</html>';
   (globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, text: async () => page });
-  const eHtml = await rejects(() => X.detachConnection('abcd12345678'));
+  const eHtml = await rejects(() => X.removeWhitelist('abcd12345678', '1.2.3.4'));
   eq('200 with a page that is not JSON → error, retryable, treated as an outage (status 0)', [eHtml instanceof X.XgodoError, eHtml?.retryable, eHtml?.status], [true, true, 0]);
   page = '';
-  eq('empty 200 on a call that returns nothing (detach) → success', await rejects(() => X.detachConnection('abcd12345678')), null);
+  eq('empty 200 on a call that returns nothing (whitelist remove) → success', await rejects(() => X.removeWhitelist('abcd12345678', '1.2.3.4')), null);
   eq('empty 200 on a call that must return data (password) → error', (await rejects(() => X.rotatePassword('abcd12345678'))) instanceof X.XgodoError, true);
   (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init: { headers: Record<string, string>; body: string }) => {
     calls.push({ url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body) });
@@ -194,8 +196,39 @@ eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', 
   const env = process.env as Record<string, string | undefined>;
   const prev = env.NODE_ENV; env.NODE_ENV = 'production';
   calls.length = 0; answer = () => ({ status: 200, json: { success: true } });
-  await X.detachConnection('abcd12345678');
+  await X.removeWhitelist('abcd12345678', '1.2.3.4');
   eq('production ignores XGODO_API_BASE', calls[0].url.startsWith('https://xgodo.com/api/v2/'), true);
+
+  // ── the IP change that cuts sessions ─────────────────────────────────────
+  const gets: { url: string; init: Record<string, unknown> }[] = [];
+  let rot: { ok: boolean; status: number; body: string } | 'throw' = { ok: true, status: 200, body: '{"success":true,"message":"Airplane mode triggered successfully"}' };
+  (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init: Record<string, unknown>) => {
+    gets.push({ url, init }); if (rot === 'throw') throw Object.assign(new Error('x'), { name: 'TimeoutError' });
+    const r = rot; return { ok: r.ok, status: r.status, text: async () => r.body };
+  };
+  eq('IP change: success answer → done', await rejects(() => X.triggerRotation(LINK)), null);
+  eq('IP change goes to the canonical Xgodo link in production, whatever the override; no token, no body, no redirect followed', [gets[0].url, 'headers' in gets[0].init, 'body' in gets[0].init, gets[0].init.redirect], [`https://xgodo.com/ip-rotate/${LINK}`, false, false, 'error']);
+  rot = { ok: false, status: 404, body: '{"success":false,"message":"Device not found"}' };
+  const r404 = await rejects(() => X.triggerRotation(LINK));
+  eq('IP change: 404 = the link is gone → not retried', [r404?.status, r404?.retryable], [404, false]);
+  rot = { ok: false, status: 503, body: '{"success":false,"message":"Device offline"}' };
+  const r503 = await rejects(() => X.triggerRotation(LINK));
+  eq('IP change: phone offline / server error → retried, provider text kept', [r503?.status, r503?.retryable, /Device offline/.test(r503?.message ?? '')], [503, true, true]);
+  rot = { ok: false, status: 400, body: '{"success":false,"message":"cooldown"}' };
+  eq('IP change: any other refusal → retried (a cool-down passes)', (await rejects(() => X.triggerRotation(LINK)))?.retryable, true);
+  rot = { ok: true, status: 200, body: '<html>ok</html>' };
+  const rHtml = await rejects(() => X.triggerRotation(LINK));
+  eq('IP change: 200 without a success answer is NOT a cut', [rHtml instanceof X.XgodoError, rHtml?.retryable, rHtml?.status], [true, true, 0]);
+  rot = { ok: true, status: 200, body: '{"success":false,"message":"no"}' };
+  eq('IP change: 200 with success:false is NOT a cut', (await rejects(() => X.triggerRotation(LINK))) instanceof X.XgodoError, true);
+  rot = { ok: true, status: 200, body: '{"message":"queued"}' };
+  eq('IP change: 200 without success:true is NOT a cut', (await rejects(() => X.triggerRotation(LINK))) instanceof X.XgodoError, true);
+  rot = 'throw';
+  const rNet = await rejects(() => X.triggerRotation(LINK));
+  eq('IP change: no answer → retried, the link is not in the error text', [rNet?.retryable, rNet?.message.includes(LINK)], [true, false]);
+  env.NODE_ENV = 'test'; process.env.XGODO_API_BASE = 'http://127.0.0.1:9/api/v2'; rot = { ok: true, status: 200, body: '{"success":true}' }; gets.length = 0;
+  await X.triggerRotation(LINK);
+  eq('outside production a stand may point the IP change at its mock', gets[0].url, `http://127.0.0.1:9/ip-rotate/${LINK}`);
   env.NODE_ENV = prev; delete process.env.XGODO_API_BASE;
 
   console.log(`upstream-reset: ${pass} passed, ${fail} failed`);

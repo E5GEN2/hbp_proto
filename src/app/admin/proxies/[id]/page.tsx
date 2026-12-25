@@ -37,7 +37,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   const reset = resetState(proxy);
   const resetLinked = !!xgodoRef(proxy);
   const resetStepLabel: Record<(typeof RESET_STEPS)[number], string> = {
-    password: 'change the password', link: 'change the rotation link', detach: 'cut open sessions', attach: 'put the connection back on its phone',
+    password: 'change the password', link: 'change the rotation link', cut: 'change the IP of the phone (this cuts open sessions)',
   };
   const resetNext = nextResetStep(proxy.upstreamResetStep);
   const resetCanRun = resetLinked && xgodoConfigured();
@@ -92,7 +92,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                   : !resetCanRun ? RESET_COPY.noToken
                   : proxy.upstreamResetError
                   ? (/[.!?]$/.test(proxy.upstreamResetError.trim()) ? proxy.upstreamResetError.trim() : `${proxy.upstreamResetError.trim()}.`)
-                  : 'The password and the rotation link of the last client are changed at Xgodo, then open sessions are cut. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
+                  : 'The password and the rotation link of the last client are changed at Xgodo, then the IP of the phone is changed, which cuts open sessions. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
                 {' '}
                 {resetLinked && resetNext && <>Next step: {resetStepLabel[resetNext]} ({proxy.upstreamResetStep} of {RESET_STEPS.length} done). </>}
                 {proxy.upstreamResetAttempts > 0 && <>Attempts: {proxy.upstreamResetAttempts}. </>}

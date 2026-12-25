@@ -1756,7 +1756,7 @@ export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confi
     const r = await tx.proxy.updateMany({ where: same, data: { ...resetDoneData(now, toPool), ...(proxy.upstreamResetStep === 0 ? { passwordRotatedAt: now } : {}) } });
     if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
     await log(tx, actor.id, 'PROXY.UPSTREAM_RESET_CONFIRMED', 'PROXY', proxyId, mode === 'override'
-      ? `Credential reset closed by admin WITHOUT the system · the system had done ${proxy.upstreamResetStep} of ${RESET_STEPS.length} steps · sessions and phone attachment not verified · stays ${proxy.status.toLowerCase()}`
+      ? `Credential reset closed by admin WITHOUT the system · the system had done ${proxy.upstreamResetStep} of ${RESET_STEPS.length} steps · open sessions not verified · stays ${proxy.status.toLowerCase()}`
       : `Manual credential reset confirmed by admin${toPool ? ' · returned to pool' : ' · stays ' + proxy.status.toLowerCase()}`);
     return { ok: true, mode, toPool };
   });
@@ -2789,6 +2789,11 @@ export async function updateProxyCredentials({ proxyId, password, rotationUrl, l
         // New values on a proxy whose reset waits: the stored error may no
         // longer be true, and the system should look at the proxy again.
         ...(proxy.upstreamResetPending ? { upstreamResetError: null, upstreamResetManual: false, upstreamResetClaimedAt: null } : {}),
+        // A link saved by hand after the system changed the link: the system
+        // has not checked that it belongs to this proxy's phone, and the
+        // previous client may know it. The link step runs again (it changes
+        // and checks the link) before the IP change that cuts the sessions.
+        ...(proxy.upstreamResetPending && urlChanged && proxy.upstreamResetStep > 1 ? { upstreamResetStep: 1 } : {}),
       },
     });
     if (w.count === 0) throw new Error(RESET_COPY.editStale);

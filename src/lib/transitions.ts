@@ -28,7 +28,7 @@ import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWa
 import { renewalStale, RENEWAL_STALE_COPY } from './expiry';
 import { resolveDepositCredit } from './deposit-received';
 import { releaseProxyRow, upstreamResetOnInTx, passwordHash } from './upstream/release';
-import { releasedProxyData, resetDoneData, RESET_COPY, RESET_STEPS, xgodoRef, resetLeased, manualOptions, needsResetBeforePool, xgodoLinkShapeError } from './upstream/reset-rules';
+import { releasedProxyData, resetDoneData, RESET_COPY, RESET_STEPS, xgodoRef, xgodoLinkId, resetLeased, manualOptions, needsResetBeforePool, xgodoLinkShapeError } from './upstream/reset-rules';
 import { xgodoConfigured } from './upstream/xgodo';
 import { endOrderNowGate, endOrderPlan, endOrderClientNotice, END_ORDER_NOW_STATUSES, END_ORDER_REASON_MAX } from './end-order';
 import bcrypt from 'bcryptjs';
@@ -1720,10 +1720,10 @@ export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; a
 //     stored password is still the one the previous client had.
 //   - an Xgodo proxy the system has not touched yet (step 0): the admin
 //     changed the password by hand; the system does the rest (rotation link,
-//     session cut, back on its phone) and returns the proxy.
+//     IP change that cuts the sessions) and returns the proxy.
 //  kind 'override' ("Close without the system", Xgodo proxies): the reset is
-//   closed and the proxy STAYS released — its sessions may be open, it may be
-//   off its phone. The admin checks it, then returns it to the pool.
+//   closed and the proxy STAYS released — its sessions may be open. The admin
+//   checks it, then returns it to the pool.
 export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confirm' }: { proxyId: string; actor: Actor; kind?: 'confirm' | 'override' }) {
   return prisma.$transaction(async tx => {
     const proxy = await tx.proxy.findUnique({ where: { id: proxyId } });
@@ -1733,7 +1733,9 @@ export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confi
     if (resetLeased(proxy, now.getTime())) throw new Error(RESET_COPY.running);
     const xgodo = !!xgodoRef(proxy);
     // (step > 0 keeps an Xgodo proxy out of the plain close even after an Edit changed its login or link)
-    const opt = manualOptions({ xgodo, canRun: xgodo && xgodoConfigured(), step: proxy.upstreamResetStep });
+    const hasLink = !!xgodoLinkId(proxy.rotationUrl);
+    const opt = manualOptions({ xgodo, canRun: xgodo && xgodoConfigured(), step: proxy.upstreamResetStep, hasLink });
+    if (kind === 'confirm' && xgodo && proxy.upstreamResetStep === 0 && !hasLink) throw new Error(RESET_COPY.noLink);
     const mode = kind === 'override' ? (opt.override ? 'override' : null) : opt.close ? 'close' : opt.handover ? 'handover' : null;
     if (!mode) throw new Error(kind === 'override' ? 'This reset is closed with "Confirm manual reset"' : RESET_COPY.waitForSystem);
     // The password is the one thing the portal can check: while the system
@@ -1749,14 +1751,14 @@ export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confi
       });
       if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
       await log(tx, actor.id, 'PROXY.UPSTREAM_RESET_CONFIRMED', 'PROXY', proxyId,
-        'Admin confirmed a manual password change · the system continues: rotation link, session cut, back on its phone');
+        'Admin confirmed a manual password change · the system continues: new rotation link, then an IP change of the phone (cuts open sessions)');
       return { ok: true, mode, toPool: false };
     }
     const toPool = mode === 'close' && proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY';
     const r = await tx.proxy.updateMany({ where: same, data: { ...resetDoneData(now, toPool), ...(proxy.upstreamResetStep === 0 ? { passwordRotatedAt: now } : {}) } });
     if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
     await log(tx, actor.id, 'PROXY.UPSTREAM_RESET_CONFIRMED', 'PROXY', proxyId, mode === 'override'
-      ? `Credential reset closed by admin WITHOUT the system · the system had done ${proxy.upstreamResetStep} of ${RESET_STEPS.length} steps · sessions and phone attachment not verified · stays ${proxy.status.toLowerCase()}`
+      ? `Credential reset closed by admin WITHOUT the system · the system had done ${proxy.upstreamResetStep} of ${RESET_STEPS.length} steps · open sessions not verified · stays ${proxy.status.toLowerCase()}`
       : `Manual credential reset confirmed by admin${toPool ? ' · returned to pool' : ' · stays ' + proxy.status.toLowerCase()}`);
     return { ok: true, mode, toPool };
   });
@@ -2789,6 +2791,11 @@ export async function updateProxyCredentials({ proxyId, password, rotationUrl, l
         // New values on a proxy whose reset waits: the stored error may no
         // longer be true, and the system should look at the proxy again.
         ...(proxy.upstreamResetPending ? { upstreamResetError: null, upstreamResetManual: false, upstreamResetClaimedAt: null } : {}),
+        // A link saved by hand after the system changed the link: the system
+        // has not checked that it belongs to this proxy's phone, and the
+        // previous client may know it. The link step runs again (it changes
+        // and checks the link) before the IP change that cuts the sessions.
+        ...(proxy.upstreamResetPending && urlChanged && proxy.upstreamResetStep > 1 ? { upstreamResetStep: 1 } : {}),
       },
     });
     if (w.count === 0) throw new Error(RESET_COPY.editStale);

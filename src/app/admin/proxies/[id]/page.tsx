@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
-import { resetState, xgodoRef, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
+import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
@@ -37,11 +37,11 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   const reset = resetState(proxy);
   const resetLinked = !!xgodoRef(proxy);
   const resetStepLabel: Record<(typeof RESET_STEPS)[number], string> = {
-    password: 'change the password', link: 'change the rotation link', detach: 'cut open sessions', attach: 'put the connection back on its phone',
+    password: 'change the password', link: 'change the rotation link', cut: 'change the IP of the phone (this cuts open sessions)',
   };
   const resetNext = nextResetStep(proxy.upstreamResetStep);
   const resetCanRun = resetLinked && xgodoConfigured();
-  const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep });
+  const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep, hasLink: !!xgodoLinkId(proxy.rotationUrl) });
   // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.
   const resetBad = reset === 'failed' || (reset === 'pending' && !resetCanRun);
 
@@ -92,7 +92,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                   : !resetCanRun ? RESET_COPY.noToken
                   : proxy.upstreamResetError
                   ? (/[.!?]$/.test(proxy.upstreamResetError.trim()) ? proxy.upstreamResetError.trim() : `${proxy.upstreamResetError.trim()}.`)
-                  : 'The password and the rotation link of the last client are changed at Xgodo, then open sessions are cut. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
+                  : 'The password and the rotation link of the last client are changed at Xgodo, then the IP of the phone is changed, which cuts open sessions. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
                 {' '}
                 {resetLinked && resetNext && <>Next step: {resetStepLabel[resetNext]} ({proxy.upstreamResetStep} of {RESET_STEPS.length} done). </>}
                 {proxy.upstreamResetAttempts > 0 && <>Attempts: {proxy.upstreamResetAttempts}. </>}

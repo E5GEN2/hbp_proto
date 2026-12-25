@@ -8,6 +8,11 @@
 //    were changed at the provider, or an admin confirmed a manual reset;
 //  - after the password change the open sessions are cut (the provider keeps
 //    them alive on the old credential otherwise).
+// Measured on production 2026-12-26: taking the connection off its phone
+// (association/delete) does NOT end a running session, whatever the provider
+// docs say. An IP rotation through the rotation link (the phone toggles
+// airplane mode) does. So the cut is a rotation through the NEW link, and
+// every Xgodo proxy needs a rotation link to be reset by the system.
 
 export const XGODO_ROTATE_HOST = 'xgodo.com';
 
@@ -42,7 +47,7 @@ export function xgodoRef(p: { username: string; rotationUrl: string | null }): X
 
 // Provider calls, in order. `upstreamResetStep` holds how many are DONE, so a
 // retry never repeats a call that already changed something at the provider.
-export const RESET_STEPS = ['password', 'link', 'detach', 'attach'] as const;
+export const RESET_STEPS = ['password', 'link', 'cut'] as const;
 export type ResetStep = (typeof RESET_STEPS)[number];
 export const RESET_DONE = RESET_STEPS.length;
 
@@ -130,8 +135,8 @@ export function needsResetBeforePool(lastReleasedAt: Date | null, securityResetA
 
 /** What an admin may do by hand with a waiting reset. Decided from the proxy
  *  itself (is it an Xgodo proxy, how far did the system get), never from what
- *  is convenient: a proxy whose sessions the system did not cut, or that may
- *  be off its phone, never goes back to the pool on an admin's click alone.
+ *  is convenient: a proxy whose sessions the system did not cut never goes
+ *  back to the pool on an admin's click alone.
  *  - close: not an Xgodo proxy. The admin changed the credentials at its
  *    provider; their word closes the reset, and the proxy returns to the pool
  *    if the release asked for that.
@@ -141,14 +146,14 @@ export function needsResetBeforePool(lastReleasedAt: Date | null, securityResetA
  *    closed, the proxy STAYS released; the admin checks it before a return to
  *    the pool. The way out when the provider never recovers or the line is
  *    retired. */
-export const DETACH_STEP = RESET_STEPS.indexOf('detach');
 export type ManualOptions = { close: boolean; handover: boolean; override: boolean };
-export function manualOptions(p: { xgodo: boolean; canRun: boolean; step: number }): ManualOptions {
+export function manualOptions(p: { xgodo: boolean; canRun: boolean; step: number; hasLink: boolean }): ManualOptions {
   // step > 0 = the system already worked on it as an Xgodo proxy; whatever
   // its fields say now (an Edit can change them), it is not a plain close.
   const touched = p.step > 0;
   if (!p.xgodo && !touched) return { close: true, handover: false, override: false };
-  return { close: false, handover: p.xgodo && p.canRun && !touched, override: true };
+  // No handover without a rotation link: the system could not do "the rest".
+  return { close: false, handover: p.xgodo && p.canRun && !touched && p.hasLink, override: true };
 }
 
 /** A rotation URL that points at Xgodo but not in the one shape the API can
@@ -163,6 +168,10 @@ export function xgodoLinkShapeError(rotationUrl: string | null | undefined): str
 }
 
 export const RESET_COPY = {
+  noLink: 'This Xgodo proxy has no rotation link. The system needs one: it cuts the sessions of the previous client by an IP change through that link. Copy the link from the Xgodo device page with Edit, then press Retry.',
+  wrongPhone: 'The rotation link that was saved on this proxy belongs to another phone at Xgodo. The system replaced that link there (that is how it found out) and removed it from this proxy; no IP was changed. Copy the link of THIS proxy\'s phone from the Xgodo device page with Edit, then press Retry. If the other phone\'s link was in use somewhere, take its new one from the Xgodo device page.',
+  sharedLink: 'Another proxy has the same rotation link saved',
+  unknownPhone: 'Xgodo changed the rotation link but did not say which phone the new link belongs to, so the system cannot be sure an IP change through it cuts the sessions of this proxy. Check the link on the Xgodo device page, save it with Edit, then press Retry.',
   linkGone: 'Xgodo does not know the stored rotation link any more (it was changed there, and the new one was not saved here). Copy the new link from the Xgodo device page with Edit, then press Retry.',
   samePassword: 'The password saved on this proxy is still the one the previous client had. Change it at the provider, save the new one here with Edit, then confirm.',
   running: 'A reset run is working on this proxy right now. Try again in a few minutes.',

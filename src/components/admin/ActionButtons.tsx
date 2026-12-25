@@ -280,7 +280,7 @@ export function UpstreamResetButtons({ proxyId, canRetry, options, step, toPool 
           ? 'Confirm only after you changed the password at Xgodo and saved the new one here with Edit.'
           : 'Confirm only after you changed the password and the rotation link at the provider, saved the new values here with Edit, and made sure no session of the previous client is still open.'}
         impact={handover ? [
-          'The system does the rest on one of its next runs: new rotation link, open sessions cut, connection put back on its phone',
+          'The system does the rest on one of its next runs: new rotation link, then an IP change of the phone that cuts open sessions',
           'The proxy stays out of sale until that is done',
           'Refused while the saved password is still the old one',
         ] : [
@@ -303,8 +303,8 @@ export function UpstreamResetButtons({ proxyId, canRetry, options, step, toPool 
         entityLabel={`Proxy · ${proxyId}`}
         message="Use this only when the system cannot finish (the provider does not recover, the line is retired) or you did all of it by hand at Xgodo."
         impact={[
-          `The system did ${step} of 4 steps (password, rotation link, session cut, back on its phone); it stops here and does not do the rest`,
-          'The proxy does NOT enter the pool: it stays as it is. Check at Xgodo that the password and link are new, no old session is open and the connection is on its phone — then use Return to pool',
+          `The system did ${step} of 3 steps (password, rotation link, IP change that cuts open sessions); it stops here and does not do the rest`,
+          'The proxy does NOT enter the pool: it stays as it is. Check at Xgodo that the password and link are new, and change the IP of the phone once (that cuts open sessions) — then use Return to pool',
           step === 0 ? 'Refused while the saved password is still the old one' : 'After this the proxy can be deleted or returned to the pool by an admin',
           'Recorded in the admin log under your name',
         ]}

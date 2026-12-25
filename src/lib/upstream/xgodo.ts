@@ -12,6 +12,7 @@ function base(): string {
   return o && process.env.NODE_ENV !== 'production' ? o : LIVE_BASE;
 }
 const TIMEOUT_MS = 15_000;
+const ROTATE_TIMEOUT_MS = 30_000;
 
 export class XgodoError extends Error {
   constructor(message: string, readonly status: number, readonly retryable: boolean) { super(message); }
@@ -51,7 +52,7 @@ async function call<T>(path: string, body: Record<string, unknown>, opts: { void
   // A 2xx answer that is not a JSON object (an interstitial or maintenance
   // page served with 200) is NOT a success: nothing proves the call happened.
   // The docs show no answer body for the calls that return nothing
-  // (attach, detach, whitelist remove): an EMPTY 2xx is their success.
+  // (whitelist remove): an EMPTY 2xx is their success.
   if (empty && opts.voidAnswer) return {} as T;
   if (!json || typeof json !== 'object' || Array.isArray(json)) {
     throw new XgodoError(`Xgodo ${path}: HTTP ${res.status} without a JSON answer`, 0, true);
@@ -75,7 +76,7 @@ export async function listConnections(): Promise<XgodoConnection[]> {
 }
 
 /** New password, chosen by Xgodo. Open sessions keep the old one until they
- *  close — see detach/attach. */
+ *  close — see triggerRotation. */
 export async function rotatePassword(connectionId: string): Promise<string> {
   const j = await call<{ password?: unknown }>('/devices/connections/password/rotate', { connection_id: connectionId });
   if (typeof j.password !== 'string' || !j.password) throw new XgodoError('Xgodo password/rotate: no password in the answer', 200, false);
@@ -83,21 +84,37 @@ export async function rotatePassword(connectionId: string): Promise<string> {
 }
 
 /** New rotation link; the old URL stops working at once. */
-export async function rotateLink(linkId: string): Promise<{ id: string; url: string }> {
-  const j = await call<{ link?: { id?: unknown; url?: unknown } }>('/devices/ip-rotation/links/rotate', { link_id: linkId });
+export async function rotateLink(linkId: string): Promise<{ id: string; url: string; deviceId: string | null }> {
+  const j = await call<{ link?: { id?: unknown; url?: unknown; device_id?: unknown } }>('/devices/ip-rotation/links/rotate', { link_id: linkId });
   const id = j.link?.id, url = j.link?.url;
   if (typeof id !== 'string' || typeof url !== 'string') throw new XgodoError('Xgodo links/rotate: no link in the answer', 200, false);
-  return { id, url };
+  return { id, url, deviceId: typeof j.link?.device_id === 'string' ? j.link.device_id : null };
 }
 
-/** Takes the connection off its device: open sessions end, nothing routes. */
-export async function detachConnection(connectionId: string): Promise<void> {
-  await call('/devices/connections/association/delete', { connection_id: connectionId }, { voidAnswer: true });
-}
-
-/** Puts the connection back on a device. */
-export async function attachConnection(connectionId: string, deviceId: string): Promise<void> {
-  await call('/devices/connections/association/set', { connection_id: connectionId, device_id: deviceId }, { voidAnswer: true });
+/** Changes the IP of the phone behind a rotation link (the phone toggles
+ *  airplane mode). Every session that runs through the phone ends — the only
+ *  provider action that does that (measured 2026-12-26). The link itself is
+ *  the credential: no token is sent. Always the canonical Xgodo address, never
+ *  a stored URL as it is. */
+export async function triggerRotation(linkId: string): Promise<void> {
+  const o = process.env.XGODO_API_BASE;
+  const origin = o && process.env.NODE_ENV !== 'production' ? new URL(o).origin : 'https://xgodo.com';
+  let res: Response;
+  try {
+    res = await fetch(`${origin}/ip-rotate/${encodeURIComponent(linkId)}`, { signal: AbortSignal.timeout(ROTATE_TIMEOUT_MS), cache: 'no-store', redirect: 'manual' });
+  } catch (e) {
+    throw new XgodoError(`Xgodo IP change: no answer (${(e as Error)?.name || 'network error'})`, 0, true);
+  }
+  let json: Record<string, unknown> | null = null;
+  try { json = JSON.parse(await res.text()); } catch { /* not JSON */ }
+  const ok = res.ok && !!json && typeof json === 'object' && json.success === true;
+  if (ok) return;
+  // A redirect is never followed: the link is a credential and goes to Xgodo only.
+  if (res.status >= 300 && res.status < 400) throw new XgodoError(`Xgodo IP change: HTTP ${res.status} — the link address answers with a redirect; the portal does not follow it`, res.status, true);
+  const msg = String(json?.message ?? json?.msg ?? json?.error ?? '').slice(0, 160);
+  // 404 = the link does not exist (any more). Everything else — the phone is
+  // offline, a cool-down, a server error — may pass: keep trying.
+  throw new XgodoError(`Xgodo IP change: HTTP ${res.status}${msg ? ` — ${msg}` : ' without a success answer'}`, res.status === 404 ? 404 : res.ok ? 0 : res.status, res.status !== 404);
 }
 
 export async function listWhitelist(connectionId: string): Promise<string[]> {

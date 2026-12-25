@@ -54,7 +54,9 @@ const SWITCH_CONFIRM: Record<SystemSwitchKey, { on?: { title: string; impact: st
     on: {
       title: 'Change password and rotation link when a rental ends?',
       impact: [
-        'A proxy that leaves an order (cancel, end, expiry, replace, release) does not return to the pool at once: it waits as Released until its password and rotation link were changed at Xgodo and its open sessions were cut',
+        'A proxy that leaves an order (cancel, end, expiry, replace, release) does not return to the pool at once: it waits as Released until its password and rotation link were changed at Xgodo and the IP of its phone was changed (this cuts sessions the previous client still holds open)',
+        'After the IP change the phone is offline for up to a minute; a proxy sold in that minute starts working a little later',
+        'An Xgodo proxy needs a rotation link for this. Without one it waits for you',
         'One proxy normally takes under 5 minutes; a large order takes several runs (up to 25 proxies per 5-minute run). If the provider does not answer, the proxy stays out of sale, the system retries, and you get an alert',
         'A proxy that is not an Xgodo proxy always waits for you: reset it by hand and confirm on its page',
         'Needs XGODO_API_TOKEN on the server. Without it every released proxy waits',
@@ -215,7 +217,7 @@ export function OrdersRenewalsForm({ grace, switches }: { grace: GraceLiveValues
         />
         <SwitchRow
           label={SYSTEM_SWITCHES.upstreamResetOnRelease.label}
-          desc="When a proxy leaves an order, its password and rotation link are changed at Xgodo and open sessions are cut before it can be sold again. Off = it returns to the pool at once with the same credentials."
+          desc="When a proxy leaves an order, its password and rotation link are changed at Xgodo and the phone gets a new IP (this cuts open sessions) before it can be sold again. Off = it returns to the pool at once with the same credentials."
           checked={switches.upstreamResetOnRelease} disabled={pending}
           state={stateChip(switches.upstreamResetOnRelease)}
           onChange={next => requestFlip('upstreamResetOnRelease', next)}

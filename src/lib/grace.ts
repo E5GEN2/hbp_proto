@@ -47,6 +47,19 @@ export function effectiveGraceHours(
   return tierGrace[client.tier] ?? DEFAULT_TIER_GRACE_HOURS[client.tier] ?? DEFAULT_TIER_GRACE_HOURS.STANDARD;
 }
 
+// Grace of ONE ORDER: a promo plan (Trial) has none — at the end of its term
+// the order expires and its proxy is released on the same sweep run (owner
+// decision 2026-12-25). Every other order uses the client cascade above. The
+// sweep and the admin order views call THIS, never effectiveGraceHours alone,
+// wherever the order's plan is known.
+export function orderGraceHours(
+  plan: { promo?: boolean | null } | null | undefined,
+  client: { tier: UserTier; graceHoursOverride: number | null },
+  tierGrace: TierGraceHours,
+): number {
+  return plan?.promo ? 0 : effectiveGraceHours(client, tierGrace);
+}
+
 // True once an order is past BOTH its expiry AND its client's grace window —
 // the point where its proxies have been (or will be) released and it can no
 // longer be renewed contiguously; the client buys a fresh order instead

@@ -207,6 +207,14 @@ model Plan {
   autoRenewDefault         Boolean         @default(true)
   renewalAllowed           Boolean         @default(true)
   preRenewalReminderHours  Int? // null = inherit the global Settings default (reminder cascade)
+
+  // Promo plan (Trial, e.g. 1 hour for $1 — owner decision 2026-12-25). Its
+  // term is termHours, not durationDays (0 for a promo plan); see
+  // lib/plan-term.ts. One purchase per account, no renewal, no grace. `promo`
+  // is fixed at creation (lib/promo.ts) — orders read the rule from the plan.
+  promo                    Boolean         @default(false)
+  termHours                Int?
+  promoHeadline            String?
   // gracePeriodHours removed 2026-08-12 — grace is now a CLIENT attribute
   // (tier default + per-client override; see lib/grace.ts).
 

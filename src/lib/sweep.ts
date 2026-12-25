@@ -7,11 +7,12 @@ import { autoBackfillEnabled, autoReleaseEnabled } from './runtime-flags';
 import { backfillOrderProxies, refreshProvisionException } from './transitions';
 import { failAwaitingPayment } from './settle-payment';
 import { reconcileCryptoPayments } from './np-reconcile';
-import { loadTierGraceHours, effectiveGraceHours, loadReminderDefaultHours, effectiveReminderHours } from './grace';
+import { loadTierGraceHours, orderGraceHours, loadReminderDefaultHours, effectiveReminderHours } from './grace';
+import { planTermMs, isPromoPlan } from './plan-term';
 import { applyCustomExpiry } from './new-order-policy';
 // The bucket classifier lives beside the display taxonomy (status revision
 // phase 3) — one set of window boundaries for the queue and the chips.
-import { targetBucket } from './order-signals';
+import { orderBucket } from './order-signals';
 import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
 import { heldPastGrace } from './renewal-charge';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
@@ -162,17 +163,31 @@ export async function runSweep(): Promise<SweepResult> {
 
     // ── 1. Past-due ACTIVE orders: auto-renew attempt first, then expire ────
     await guard('1 expire / auto-renew', null, async () => {
+    // A SUSPENDED trial is taken too: a suspension (admin Suspend, or a client
+    // block) keeps the proxy reserved and does not stop the clock, and resume
+    // adds no time — so a suspended trial past its term would otherwise keep
+    // its proxy out of the pool for good. Normal plans keep the old rule
+    // (a suspended order waits for the admin). The same holds for a trial
+    // that was resumed without its proxy: PROVISIONING with a running clock
+    // (a paid, never-activated order has no expiresAt and is not selected).
     const dueOrders = await prisma.order.findMany({
-      where: { status: 'ACTIVE', expiresAt: { lte: new Date(now) } },
+      where: { expiresAt: { lte: new Date(now) }, OR: [{ status: 'ACTIVE' }, { status: { in: ['SUSPENDED', 'PROVISIONING'] }, plan: { promo: true } }] },
       include: { plan: true, client: true },
     });
     for (const o of dueOrders) await guard('1 expire / auto-renew', o.id, async () => {
-      const graceMs = effectiveGraceHours(o.client, tierGrace) * 3_600_000;
+      // A promo plan (Trial) has no grace and is never renewed: it expires
+      // here at its due instant and step 1b releases its proxy in this same
+      // run (lib/promo.ts). orderGraceHours returns 0 for it.
+      const promo = isPromoPlan(o.plan);
+      const graceMs = orderGraceHours(o.plan, o.client, tierGrace) * 3_600_000;
       const graceEnd = (o.expiresAt?.getTime() ?? now) + graceMs;
       const inGrace = graceMs > 0 && now < graceEnd;
       let autoRenewGaveUp = false;
 
-      if (o.autoRenew) {
+      // `!promo`: a trial order never carries autoRenew (the place route and
+      // the client toggle refuse it) — belt and braces for a row written any
+      // other way, so a trial is never charged for a second term.
+      if (o.autoRenew && !promo) {
         const lastAttempt = o.autoRenewLastAttemptAt?.getTime() ?? 0;
         if (now - lastAttempt >= AUTORENEW_RETRY_MS) {
           const outcome = await attemptAutoRenew(o);
@@ -261,9 +276,14 @@ export async function runSweep(): Promise<SweepResult> {
       //   A non-auto-renew order INSIDE its grace is not held: it expires at
       //   its due instant by design and keeps its proxies through grace.
       const pastGrace = now >= graceEnd;
-      if ((autoRenewGaveUp || pastGrace) && await heldPastGrace(prisma, o.id, graceEnd, now)) return;
+      //   A trial is never held: it has no renewal, so no payment of it can be
+      //   "a renewal in flight" — a stray under-review charge of the purchase
+      //   (a retired crypto address that received dust) must not keep its
+      //   proxy up to 72 h past the term.
+      if (!promo && (autoRenewGaveUp || pastGrace) && await heldPastGrace(prisma, o.id, graceEnd, now)) return;
 
-      const bucket = targetBucket({ expiresAt: o.expiresAt, renewalBucket: o.renewalBucket, graceHours: effectiveGraceHours(o.client, tierGrace) }, now);
+      // A trial belongs to no renewal queue (there is nothing to renew).
+      const bucket = orderBucket(o.plan, { expiresAt: o.expiresAt, renewalBucket: o.renewalBucket, graceHours: orderGraceHours(o.plan, o.client, tierGrace) }, now);
       // Guarded flip (no plain re-read) on status AND the snapshot expiry: an
       // admin cancel / suspend / "End order now" that landed between the
       // snapshot and here must not be overwritten, and a renewal — which keeps
@@ -272,7 +292,7 @@ export async function runSweep(): Promise<SweepResult> {
       // email + log for an order that did not expire HERE (the old re-read
       // returned early from its tx but still notified and logged below).
       const flipped = await prisma.order.updateMany({
-        where: { id: o.id, status: 'ACTIVE', expiresAt: o.expiresAt! },
+        where: { id: o.id, status: o.status, expiresAt: o.expiresAt! },
         data: { status: 'EXPIRED', renewalBucket: bucket },
       });
       if (flipped.count === 0) return; // renewed / cancelled / ended since the read
@@ -280,6 +300,13 @@ export async function runSweep(): Promise<SweepResult> {
       // Honest next-step per grace: with a window the proxies keep working
       // until graceEnd (renew keeps THEM); without one they release on the
       // next tick and a later renewal assigns fresh ones.
+      if (promo) {
+        // No invitation to buy a plan for a trial that ended while suspended
+        // (the client may be blocked) — the log line below is the record.
+        if (o.status === 'ACTIVE') await notify(o.clientId, `Your trial ${o.id} has ended. Choose a plan to keep using a mobile proxy.`, 'INFO', '/catalog');
+        await log('ORDER.EXPIRE', 'ORDER', o.id, `Trial ended · expired by sweep · was due ${o.expiresAt?.toISOString() ?? '—'} · no grace (promo plan)${o.status !== 'ACTIVE' ? ` · was ${o.status.toLowerCase()}` : ''}`);
+        return;
+      }
       await notify(o.clientId,
         autoRenewGaveUp
           ? `Order ${o.id} expired — auto-renew could not complete. Renew to get fresh proxies.`
@@ -306,13 +333,22 @@ export async function runSweep(): Promise<SweepResult> {
     //   live credentials). Gated by the autoReleaseAfterGrace flag; until now
     //   this was a daily manual admin chore (report finding #5).
     await guard('1b release', null, async () => {
-    if (await autoReleaseEnabled()) {
+    // The autoReleaseAfterGrace switch ("custom contracts" keep their proxies)
+    // does not cover a promo plan: a trial is always released at its end
+    // (owner decision 2026-12-25 — "disconnect at once"). With the switch off
+    // this step therefore still runs, for trial orders only.
+    const releaseAll = await autoReleaseEnabled();
+    {
       const stranded = await prisma.order.findMany({
-        where: { status: 'EXPIRED', expiresAt: { not: null }, assignments: { some: { releasedAt: null } } },
-        include: { client: { select: { tier: true, graceHoursOverride: true } }, assignments: { where: { releasedAt: null } } },
+        where: {
+          status: 'EXPIRED', expiresAt: { not: null }, assignments: { some: { releasedAt: null } },
+          ...(releaseAll ? {} : { plan: { promo: true } }),
+        },
+        include: { client: { select: { tier: true, graceHoursOverride: true } }, plan: { select: { promo: true } }, assignments: { where: { releasedAt: null } } },
       });
       for (const o of stranded) await guard('1b release', o.id, async () => {
-        const graceEnd = o.expiresAt!.getTime() + effectiveGraceHours(o.client, tierGrace) * 3_600_000;
+        const promo = isPromoPlan(o.plan);
+        const graceEnd = o.expiresAt!.getTime() + orderGraceHours(o.plan, o.client, tierGrace) * 3_600_000;
         if (now < graceEnd) return; // still inside grace — proxies stay bound
         const releasedAt = new Date(now);
         // Guarded on releasedAt: an admin "End order now" / Cancel / per-proxy
@@ -338,11 +374,12 @@ export async function runSweep(): Promise<SweepResult> {
           // since the snapshot is seen here. Bounded from the END OF GRACE
           // (renewal-charge.ts): grace end + 2 h with no transfer seen, grace
           // end + 72 h with funds seen — re-opening a charge moves neither.
-          if (await heldPastGrace(tx, o.id, graceEnd, now)) return;
+          // Not for a trial — it has no renewal to wait for (see step 1).
+          if (!promo && await heldPastGrace(tx, o.id, graceEnd, now)) return;
           for (const a of o.assignments) {
             const r = await tx.assignment.updateMany({
               where: { id: a.id, releasedAt: null },
-              data: { releasedAt, reason: 'ORDER_EXPIRED', reasonDetail: 'Auto-released after grace window' },
+              data: { releasedAt, reason: 'ORDER_EXPIRED', reasonDetail: promo ? 'Trial ended — released at the end of the term' : 'Auto-released after grace window' },
             });
             if (r.count === 0) continue;
             n++;
@@ -354,11 +391,16 @@ export async function runSweep(): Promise<SweepResult> {
         });
         if (n === 0) return; // all closed concurrently — nothing happened here
         released += n;
-        await notify(o.clientId,
+        // A trial already got its one "trial ended" notice from step 1 in this
+        // same run — a second line about a grace period it never had would be
+        // noise, and "Renew" is not on offer for it.
+        if (!promo) await notify(o.clientId,
           `Order ${o.id}: the grace period ended and its proxies were released. Renew to get fresh proxies.`,
           'INFO', `/orders/${o.id}`);
         await log('ORDER.RELEASE', 'ORDER', o.id,
-          `Auto-released ${n} ${n === 1 ? 'proxy' : 'proxies'} after grace · pool restored, credentials/IP rotation markers stamped`);
+          promo
+            ? `Trial ended · released ${n} ${n === 1 ? 'proxy' : 'proxies'} at the end of the term · pool restored, credentials/IP rotation markers stamped`
+            : `Auto-released ${n} ${n === 1 ? 'proxy' : 'proxies'} after grace · pool restored, credentials/IP rotation markers stamped`);
       });
     }
     });
@@ -377,10 +419,10 @@ export async function runSweep(): Promise<SweepResult> {
     await guard('1b-prime duty clear', null, async () => {
     const orphaned = await prisma.order.findMany({
       where: { status: 'EXPIRED', exception: { in: DUTY_EXCEPTIONS }, assignments: { none: { releasedAt: null } } },
-      include: { client: { select: { tier: true, graceHoursOverride: true } } },
+      include: { client: { select: { tier: true, graceHoursOverride: true } }, plan: { select: { promo: true } } },
     });
     for (const o of orphaned) await guard('1b-prime duty clear', o.id, async () => {
-      if (!dutyDiedWithTerm({ status: o.status, exception: o.exception, liveAssignments: 0, expiresAt: o.expiresAt, graceHours: effectiveGraceHours(o.client, tierGrace) }, now)) return;
+      if (!dutyDiedWithTerm({ status: o.status, exception: o.exception, liveAssignments: 0, expiresAt: o.expiresAt, graceHours: orderGraceHours(o.plan, o.client, tierGrace) }, now)) return;
       // One transaction for the clear and its audit line (End order now parity):
       // never a cleared duty without the log, never a log without the clear.
       const cleared = await prisma.$transaction(async tx => {
@@ -408,7 +450,9 @@ export async function runSweep(): Promise<SweepResult> {
     await guard('1c reminder', null, async () => {
     const reminderDefault = await loadReminderDefaultHours();
     const reminderDue = await prisma.order.findMany({
-      where: { status: 'ACTIVE', autoRenew: false, lastReminderAt: null, expiresAt: { gt: new Date(now) } },
+      // Not a promo plan: a trial cannot be renewed, so a "renew soon" reminder
+      // would point at an action that is refused.
+      where: { status: 'ACTIVE', autoRenew: false, lastReminderAt: null, expiresAt: { gt: new Date(now) }, plan: { promo: false } },
       include: { plan: { select: { preRenewalReminderHours: true } }, client: { select: { email: true, emailRenewal: true, preRenewalReminderHours: true } } },
     });
     for (const o of reminderDue) await guard('1c reminder', o.id, async () => {
@@ -443,7 +487,7 @@ export async function runSweep(): Promise<SweepResult> {
       const deficits = await prisma.order.findMany({
         where: { status: { in: ['ACTIVE', 'PROVISIONING'] }, paymentStatus: { in: ['PAID', 'CONFIRMED', 'FREE'] }, autoProvision: true },
         include: {
-          plan: { select: { carrier: true, pool: true, durationDays: true } },
+          plan: { select: { carrier: true, pool: true, durationDays: true, promo: true, termHours: true } },
           client: { select: { id: true, telegramChatId: true, telegramAll: true, email: true, emailIncidents: true } },
           assignments: { where: { releasedAt: null }, select: { id: true } },
         },
@@ -474,7 +518,7 @@ export async function runSweep(): Promise<SweepResult> {
           // and log (an unattended sweep must not park or kill a paid order).
           const activating = fresh.status === 'PROVISIONING' && r.fully;
           if (activating) {
-            const custom = applyCustomExpiry(fresh.customExpiresAt, o.plan.durationDays, nowD);
+            const custom = applyCustomExpiry(fresh.customExpiresAt, planTermMs(o.plan), nowD);
             // Status-guarded like the expiry step: a concurrent cancel/settle
             // between the fresh read and here must not be overwritten (R1).
             // Count checked (R2): a lost race must ROLL BACK the whole tx —
@@ -537,10 +581,11 @@ export async function runSweep(): Promise<SweepResult> {
     await guard('2 bucket', null, async () => {
     const classifiable = await prisma.order.findMany({
       where: { status: { in: ['ACTIVE', 'EXPIRED'] }, expiresAt: { not: null } },
-      select: { id: true, expiresAt: true, renewalBucket: true, client: { select: { tier: true, graceHoursOverride: true } } },
+      select: { id: true, expiresAt: true, renewalBucket: true, client: { select: { tier: true, graceHoursOverride: true } }, plan: { select: { promo: true } } },
     });
     for (const o of classifiable) await guard('2 bucket', o.id, async () => {
-      const bucket = targetBucket({ expiresAt: o.expiresAt, renewalBucket: o.renewalBucket, graceHours: effectiveGraceHours(o.client, tierGrace) }, now);
+      // A trial belongs to no renewal queue — its bucket stays null.
+      const bucket = orderBucket(o.plan, { expiresAt: o.expiresAt, renewalBucket: o.renewalBucket, graceHours: orderGraceHours(o.plan, o.client, tierGrace) }, now);
       if (bucket !== o.renewalBucket) {
         await prisma.order.update({ where: { id: o.id }, data: { renewalBucket: bucket } });
         bucketUpdates++;

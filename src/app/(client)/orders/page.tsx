@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { planDisplayName } from '@/lib/catalog';
+import { planTitle, isPromoPlan } from '@/lib/plan-term';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
@@ -32,8 +32,9 @@ export default async function ClientOrdersPage(props: { searchParams: Promise<{ 
 
   const rows: OrderRow[] = orders.map(o => ({
     id: o.id,
-    planLabel: planDisplayName(o.plan.durationDays),
+    planLabel: planTitle(o.plan),
     planDurationDays: o.plan.durationDays,
+    trial: isPromoPlan(o.plan),
     region: o.region,
     qty: o.qty,
     amount: Number(o.amount),

@@ -1,7 +1,7 @@
 // Standalone assertion test for the time-horizon order signal (status revision
 // phase 1) — no test runner in the repo, same pattern as test-grace.ts.
 // Run: pnpm exec tsx scripts/test-order-signals.ts
-import { orderTimeSignal, timeSignalChip, msToShort, targetBucket, bucketQueueWhere, renewedQueueWhere, liveWindowWhere, BUCKET_CLOCK_STATUSES, RENEWED_QUEUE_STATUSES, type OrderTimeSignal, type LiveWindow } from '../src/lib/order-signals';
+import { orderTimeSignal, timeSignalChip, msToShort, targetBucket, orderBucket, bucketQueueWhere, renewedQueueWhere, liveWindowWhere, BUCKET_CLOCK_STATUSES, RENEWED_QUEUE_STATUSES, type OrderTimeSignal, type LiveWindow } from '../src/lib/order-signals';
 import { DEFAULT_TIER_GRACE_HOURS } from '../src/lib/grace';
 import { fmtAdminStamp } from '../src/lib/date';
 
@@ -24,6 +24,7 @@ const ord = (status: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED' | 'CANCELLED' | 'NEW' | 
   status: status as any,
   expiresAt: hoursToExpiry === null ? null : new Date(NOW + hoursToExpiry * H),
   renewalBucket: bucket as any,
+  plan: { promo: false },
 });
 
 // ── expiring windows (ACTIVE, future expiry) — sweep targetBucket boundaries ──
@@ -168,7 +169,16 @@ eq('renewed statuses exclude frozen/terminal', RENEWED_QUEUE_STATUSES.includes('
 // ── liveWindowWhere (phase 4: the pre-expiry tabs/KPIs read live) ──
 {
   const w24 = liveWindowWhere('24h', NOW);
-  eq('24h window shape', w24, { status: 'ACTIVE', expiresAt: { gt: new Date(NOW), lte: new Date(NOW + 24 * H) } });
+  eq('24h window shape', w24, { status: 'ACTIVE', plan: { promo: false }, expiresAt: { gt: new Date(NOW), lte: new Date(NOW + 24 * H) } });
+
+  // Promo plan (Trial): no time signal at any point of its life, and the live
+  // windows exclude it — counter = list = chip.
+  const trial = (status: 'ACTIVE' | 'EXPIRED', h: number) => ({ ...ord(status, h), plan: { promo: true } });
+  eq('trial, 30 min left → no chip', orderTimeSignal(trial('ACTIVE', 0.5), 1, std, TG, NOW), null);
+  eq('trial, just past its end, proxy still bound → no chip', orderTimeSignal(trial('ACTIVE', -0.05), 1, std, TG, NOW), null);
+  eq('trial, expired, released → no chip', orderTimeSignal(trial('EXPIRED', -2), 0, std, TG, NOW), null);
+  eq('a normal order with 30 min left still shows the 24h chip', orderTimeSignal(ord('ACTIVE', 0.5), 1, std, TG, NOW)?.kind, 'expiring24');
+  eq('every live window excludes promo plans', (['24h', '3d', '7d'] as LiveWindow[]).every(w => liveWindowWhere(w, NOW).plan.promo === false), true);
   eq('3d window range', liveWindowWhere('3d', NOW).expiresAt, { gt: new Date(NOW + 24 * H), lte: new Date(NOW + 72 * H) });
   eq('7d window range', liveWindowWhere('7d', NOW).expiresAt, { gt: new Date(NOW + 72 * H), lte: new Date(NOW + 168 * H) });
 
@@ -182,7 +192,7 @@ eq('renewed statuses exclude frozen/terminal', RENEWED_QUEUE_STATUSES.includes('
   const KIND_TO_WIN: Record<string, LiveWindow> = { expiring24: '24h', expiring3d: '3d', expiring7d: '7d' };
   for (const h of [0.5, 24, 24.5, 72, 100, 168]) {
     const exp = new Date(NOW + h * H);
-    const sig = orderTimeSignal({ status: 'ACTIVE' as any, expiresAt: exp, renewalBucket: null }, 2, std, TG, NOW)!;
+    const sig = orderTimeSignal({ status: 'ACTIVE' as any, expiresAt: exp, renewalBucket: null, plan: { promo: false } }, 2, std, TG, NOW)!;
     const win = KIND_TO_WIN[sig.kind];
     eq(`live/display parity at +${h}h`, [inWin('24h', exp), inWin('3d', exp), inWin('7d', exp)],
       [win === '24h', win === '3d', win === '7d']);
@@ -206,6 +216,16 @@ eq('hours + minutes', msToShort(5 * H + 30 * 60_000), '5h 30m');
 eq('days + hours', msToShort(2 * 24 * H + 4 * H), '2d 4h');
 eq('exact days', msToShort(3 * 24 * H), '3d');
 eq('a week+ drops hours', msToShort(12 * 24 * H + 5 * H), '12d');
+
+// ── one bucket rule for every writer (sweep, resume, End order now) ────────
+{
+  const T0 = Date.parse('2026-12-25T12:00:00Z');
+  const past = { expiresAt: new Date(T0 - 60_000), renewalBucket: null, graceHours: 0 };
+  eq('trial past due: no renewal queue', orderBucket({ promo: true }, past, T0), null);
+  eq('trial with time left: no renewal queue', orderBucket({ promo: true }, { ...past, expiresAt: new Date(T0 + 600_000) }, T0), null);
+  eq('normal plan past due, zero grace: EXPIRED queue', orderBucket({ promo: false }, past, T0), 'EXPIRED');
+  eq('no plan loaded: classified as a normal order', orderBucket(null, past, T0), 'EXPIRED');
+}
 
 console.log(`\norder signals: ${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);

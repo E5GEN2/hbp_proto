@@ -10,8 +10,9 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useToast } from '@/components/ui/Toast';
 import { CryptoPayPanel, CoinSelect, useCoinList, type PayPanelData } from '@/components/client/CryptoPayPanel';
+import { promoCoins } from '@/lib/np-coins';
 
-export function ResumePayPanel({ orderId, amountUsd, initial, expiredMode, renewal = false, children }: {
+export function ResumePayPanel({ orderId, amountUsd, initial, expiredMode, renewal = false, trial = false, children }: {
   orderId: string;
   amountUsd: number;
   initial: PayPanelData | null;
@@ -19,6 +20,7 @@ export function ResumePayPanel({ orderId, amountUsd, initial, expiredMode, renew
   // offer a coin re-pick + a fresh charge for the same order.
   expiredMode: boolean;
   renewal?: boolean; // renewal charge → the success screen shows renewal copy/price
+  trial?: boolean; // unpaid trial order → only the coins that accept its small amount (np-coins promoCoins; repay enforces it)
   children?: React.ReactNode; // cancel-order actions rendered inside the card
 }) {
   const toast = useToast();
@@ -94,7 +96,7 @@ export function ResumePayPanel({ orderId, amountUsd, initial, expiredMode, renew
         </div>
         <div style={{ width: '100%', textAlign: 'left' }}>
           <CoinSelect totalUsd={amount} value={payCoin} onChange={setPayCoin}
-            coins={coinList.coins} loading={coinList.loading} error={coinList.error} onRetry={coinList.retry} />
+            coins={trial && coinList.coins ? coinList.coins.filter(c => promoCoins(amountUsd).some(p => p.code === c.code)) : coinList.coins} loading={coinList.loading} error={coinList.error} onRetry={coinList.retry} />
         </div>
         <div className="processing-actions">
           <button className="btn primary" disabled={busy || !payCoin} onClick={() => payCoin && repay(payCoin)}>

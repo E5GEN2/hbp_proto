@@ -9,11 +9,12 @@ import { fmtDate } from './date';
 import { money } from './money';
 import { creditBalance } from './balance';
 import { reprovisionRenewedOrder } from './transitions';
-import { sendEmail, orderPaidEmail, orderRenewedEmail, depositConfirmedEmail, lateRenewalCreditedEmail } from './email';
+import { sendEmail, orderPaidEmail, orderRenewedEmail, depositConfirmedEmail, lateRenewalCreditedEmail, trialExtraChargeCreditedEmail } from './email';
 import { sendAdminTelegram, adminNewOrderAlert, adminCryptoAttentionAlert } from './telegram';
 import { appUrl } from './app-url';
 import { isResurrectable, RESURRECTABLE_STATUSES } from './crypto-window';
-import { renewalBase, consumeRenewalDiscountCycle } from './renewal';
+import { renewalBaseMs, consumeRenewalDiscountCycle } from './renewal';
+import { planTermMs, isPromoPlan } from './plan-term';
 import { retryAutoRenewAfterTopUp } from './auto-renew';
 import { applyCustomExpiry } from './new-order-policy';
 
@@ -185,8 +186,13 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     // funds to the client's balance instead — they can renew from it any time. A
     // normally-AWAITING charge that never died still extends below: the renewal
     // guards forbid a competing renewal while it is AWAITING, so it can't double.
-    if (resurrect) {
-      return creditRenewalChargeToBalance(payment, order.id, via, guardedConfirm, now);
+    //   A promo plan (Trial) takes the same exit for EVERY charge that lands
+    // after its order left NEW: a trial is never renewed, so a second charge of
+    // the same order (the client asked for a fresh address, then paid both)
+    // must not extend it or re-provision it with a fresh proxy. The real
+    // funds go to the balance.
+    if (resurrect || isPromoPlan(order.plan)) {
+      return creditRenewalChargeToBalance(payment, order.id, via, guardedConfirm, now, isPromoPlan(order.plan));
     }
     let newExpiry: Date | null = null; // assigned in-tx from the FRESH expiry base
     let reproShort = false;
@@ -226,7 +232,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
       const repro = freshOrd.status === 'EXPIRED' ? await reprovisionRenewedOrder(tx, order, 'ADM-SYS', now) : null;
       if (repro) {
         reproShort = !repro.fullyAssigned;
-        newExpiry = repro.fullyAssigned ? new Date(now.getTime() + order.plan.durationDays * 86_400_000) : null;
+        newExpiry = repro.fullyAssigned ? new Date(now.getTime() + planTermMs(order.plan)) : null;
         await tx.order.update({ where: { id: order.id }, data: repro.data });
         // Consume one discount cycle ONLY when the CHARGE was priced with the
         // per-order discount — the payment row's charge-time snapshot, never
@@ -257,8 +263,9 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
       // full term from that anchor would be entirely in the past (grace >
       // duration, or a very late settle on a still-bound order under
       // autoReleaseAfterGrace=off), so this never writes a past-dated expiry.
-      const base = renewalBase(freshOrd.expiresAt, order.plan.durationDays, now);
-      newExpiry = new Date(base.getTime() + order.plan.durationDays * 86_400_000);
+      const termMs = planTermMs(order.plan);
+      const base = renewalBaseMs(freshOrd.expiresAt, termMs, now);
+      newExpiry = new Date(base.getTime() + termMs);
       await tx.order.update({
         where: { id: order.id },
         data: {
@@ -295,7 +302,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
         // credits it now; creditRenewalChargeToBalance is idempotent through
         // the same guarded flip (a row already CONFIRMED → {already}). Any
         // other caller leaves it for the reconciler's next tick.
-        if (opts?.resurrectFailed === true) return creditRenewalChargeToBalance(payment, order.id, via, guardedConfirm, now);
+        if (opts?.resurrectFailed === true) return creditRenewalChargeToBalance(payment, order.id, via, guardedConfirm, now, isPromoPlan(order.plan));
         return { ok: true, already: true };
       }
       throw e;
@@ -354,7 +361,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     const finalActivated = finalStatus === 'ACTIVE' ? now : null;
     // Consume a persisted admin custom expiry on activation (stale → full plan
     // term; money just landed, never park or kill a paid order).
-    const custom = applyCustomExpiry(order.customExpiresAt, order.plan.durationDays, now);
+    const custom = applyCustomExpiry(order.customExpiresAt, planTermMs(order.plan), now);
     const finalExpires = finalStatus === 'ACTIVE' ? custom.expiresAt : null;
     const finalException = wantsAutoProvision && !fullyAssigned ? 'PAID_NOT_PROVISIONED' as const : null;
 
@@ -443,6 +450,9 @@ async function creditRenewalChargeToBalance(
   via: string,
   guardedConfirm: (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) => Promise<void>,
   _now: Date,
+  // A second charge of a TRIAL order (never dead, never a renewal): same
+  // money movement, its own wording — a trial cannot be renewed.
+  trial = false,
 ): Promise<SettleResult> {
   const clientId = payment.clientId;
   const amount = Number(payment.gross);
@@ -458,15 +468,17 @@ async function creditRenewalChargeToBalance(
       await tx.payment.update({ where: { id: payment.id }, data: { orderId: null, kind: 'TOPUP' } });
       newBal = await creditBalance(tx, clientId, amount); // atomic (P1-1)
       await tx.balanceLedgerEntry.create({
-        data: { userId: clientId, op: 'TOPUP', amount, balanceAfter: newBal, refPaymentId: payment.id, note: `Late renewal charge for order ${orderId} — credited to balance (${via})` },
+        data: { userId: clientId, op: 'TOPUP', amount, balanceAfter: newBal, refPaymentId: payment.id, note: trial ? `Extra trial charge for order ${orderId} — credited to balance (${via})` : `Late renewal charge for order ${orderId} — credited to balance (${via})` },
       });
       const invoiceId = await nextInvoiceId();
       await tx.invoice.create({ data: { id: invoiceId, paymentId: payment.id, orderId: null, clientId, amount } });
       await tx.notification.create({
-        data: { id: notifId(), userId: clientId, title: `Your ${money(amount)} payment for ${orderId} was added to your balance (new balance ${money(newBal)}) — renew it from your balance`, kind: 'SUCCESS', link: `/orders/${orderId}` },
+        data: trial
+          ? { id: notifId(), userId: clientId, title: `Your extra ${money(amount)} payment for trial ${orderId} was added to your balance (new balance ${money(newBal)}). Use it for a regular plan.`, kind: 'SUCCESS', link: '/catalog' }
+          : { id: notifId(), userId: clientId, title: `Your ${money(amount)} payment for ${orderId} was added to your balance (new balance ${money(newBal)}) — renew it from your balance`, kind: 'SUCCESS', link: `/orders/${orderId}` },
       });
       await tx.log.create({
-        data: { actorId: null, action: 'PAYMENT.CONFIRM', objectType: 'PAYMENT', objectId: payment.id, detail: `Resurrected renewal charge for ${orderId} confirmed via ${via} — credited ${money(amount)} to balance (order NOT auto-extended; approach A)` },
+        data: { actorId: null, action: 'PAYMENT.CONFIRM', objectType: 'PAYMENT', objectId: payment.id, detail: trial ? `Extra charge on trial ${orderId} confirmed via ${via} — credited ${money(amount)} to balance (a trial is not renewed)` : `Resurrected renewal charge for ${orderId} confirmed via ${via} — credited ${money(amount)} to balance (order NOT auto-extended; approach A)` },
       });
     });
   } catch (e) {
@@ -475,7 +487,7 @@ async function creditRenewalChargeToBalance(
   }
   // Order-aware email (not the generic deposit mail): tell the client this was
   // their late renewal payment credited to balance, not an unsolicited top-up.
-  await sendEmail({ to: payment.client.email, ...lateRenewalCreditedEmail(money(amount), money(newBal), orderId) });
+  await sendEmail({ to: payment.client.email, ...(trial ? trialExtraChargeCreditedEmail(money(amount), money(newBal), orderId) : lateRenewalCreditedEmail(money(amount), money(newBal), orderId)) });
   // These funds landed on the client's balance — a grace-window order elsewhere
   // may now be renewable; retry immediately (best-effort).
   await retryAutoRenewAfterTopUp(payment.clientId);

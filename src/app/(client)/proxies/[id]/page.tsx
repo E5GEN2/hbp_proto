@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { planDisplayName } from '@/lib/catalog';
+import { planTitle, isPromoPlan } from '@/lib/plan-term';
 import { notFound } from 'next/navigation';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -11,7 +11,7 @@ import { WhitelistPanel } from '@/components/client/WhitelistPanel';
 import { RotationUrlPanel } from '@/components/client/RotationUrlPanel';
 import { ProxyLabelEdit } from '@/components/client/ProxyLabelEdit';
 import { fmtAdminStamp } from '@/lib/date';
-import { expiryInfo } from '@/lib/expiry';
+import { expiryInfo, trialExpiryLabel } from '@/lib/expiry';
 
 const cap = (s: string) => (s ? s.charAt(0) + s.slice(1).toLowerCase() : '');
 
@@ -79,9 +79,9 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
                     live telemetry yet (Phase-2 backlog). */}
                 <div className="panel-body flush">
                   <div className="kv-row"><span className="kv-label">Order</span><span className="kv-val"><Link href={`/orders/${myAssignment.order.id}`} className="mono td-link">{myAssignment.order.id}</Link></span></div>
-                  <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planDisplayName(myAssignment.order.plan.durationDays)}</span></div>
+                  <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planTitle(myAssignment.order.plan)}</span></div>
                   <div className="kv-row"><span className="kv-label">Carrier · Region</span><span className="kv-val">{proxy.carrier} · {proxy.region}</span></div>
-                  <div className="kv-row"><span className="kv-label">Expires</span><span className="kv-val mono" style={{ whiteSpace: 'nowrap' }}>{fmtAdminStamp(myAssignment.order.expiresAt)}{exp && !exp.past ? ` · ${exp.label}` : ''}</span></div>
+                  <div className="kv-row"><span className="kv-label">Expires</span><span className="kv-val mono" style={{ whiteSpace: 'nowrap' }}>{fmtAdminStamp(myAssignment.order.expiresAt)}{exp && !exp.past ? ` · ${isPromoPlan(myAssignment.order.plan) ? trialExpiryLabel(myAssignment.order.status, exp) : exp.label}` : ''}</span></div>
                   <div className="kv-row kv-row-stack">
                     <span className="kv-label">Label</span>
                     <ProxyLabelEdit proxyId={proxy.id} current={proxy.label} />

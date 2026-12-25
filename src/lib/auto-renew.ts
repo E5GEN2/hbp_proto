@@ -13,7 +13,8 @@ import { nextPaymentId, nextInvoiceId } from './id';
 import { fmtDate } from './date';
 import { money } from './money';
 import { debitBalance, InsufficientBalance } from './balance';
-import { renewalBase, renewalPricing, consumeRenewalDiscountCycle } from './renewal';
+import { renewalBaseMs, renewalPricing, consumeRenewalDiscountCycle } from './renewal';
+import { planTermMs } from './plan-term';
 import { sendEmail, autoRenewedEmail } from './email';
 import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWayForBalanceRenewal } from './renewal-charge';
 import type { Prisma } from '@/generated/prisma/client';
@@ -106,8 +107,9 @@ export async function attemptAutoRenew(order: OrderForAutoRenew): Promise<AutoRe
       // would yield newExpiry ≤ now, the order would stay in the due set, and
       // the null-reset of autoRenewLastAttemptAt below would re-charge it every
       // tick. The floor guarantees newExpiry > now, so it charges exactly once.
-      const base = renewalBase(freshOrd.expiresAt, order.plan.durationDays, now);
-      newExpiry = new Date(base.getTime() + order.plan.durationDays * 86_400_000);
+      const termMs = planTermMs(order.plan);
+      const base = renewalBaseMs(freshOrd.expiresAt, termMs, now);
+      newExpiry = new Date(base.getTime() + termMs);
 
       const me = await tx.user.findUnique({ where: { id: order.clientId } });
       if (!me) throw new AutoRenewFail('client account not found');

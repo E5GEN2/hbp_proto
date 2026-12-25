@@ -51,9 +51,12 @@ export function expiryInfo(expiresAt: Date | number | null | undefined, now: num
     An order is ACTIVE past its end in three cases: its auto-renew charge
     failed and it runs in the grace window; a crypto renewal payment is being
     confirmed; or the sweep (every 5 minutes) has not processed it yet. All
-    three belong in front of the client, so the set keeps them. */
-export function needsRenewal(status: string, expiresAt: Date | number | null | undefined, now: number): boolean {
-  if (status !== 'ACTIVE') return false;
+    three belong in front of the client, so the set keeps them.
+    `trial` = the order's plan is a promo plan (Trial): it cannot be renewed,
+    so it is never in this set — no "Expiring" tab, chip, KPI or Renew button
+    for an order whose whole term is shorter than the 7-day window. */
+export function needsRenewal(status: string, expiresAt: Date | number | null | undefined, now: number, trial = false): boolean {
+  if (trial || status !== 'ACTIVE') return false;
   const x = expiryInfo(expiresAt, now);
   return !!x && (x.expiringSoon || x.past);
 }
@@ -70,9 +73,27 @@ export type PayHold = '' | 'confirming' | 'underpaid';
     ("Confirming" / "Underpaid") and the server would refuse anyway. Past the end date the button is safe only
     because every renewal request carries the end date the client saw
     (renewalStale below). */
-export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, blocked = false): boolean {
-  return !blocked && needsRenewal(status, expiresAt, now);
+export function canRenewNow(status: string, expiresAt: Date | number | null | undefined, now: number, blocked = false, trial = false): boolean {
+  return !blocked && needsRenewal(status, expiresAt, now, trial);
 }
+
+// ── Promo plan (Trial) ─────────────────────────────────────────────────────
+// A trial runs for hours, is not renewed and has no grace. Its card counts
+// minutes in the last hour, never says "Expiring" / "Due", and after the end
+// offers the regular plans instead of Renew or Buy again.
+
+/** Time label of a trial order: "3h left", "42m left", "Ending now" (the term
+    is over and the 5-minute sweep has not closed it yet), "Ended 2h ago". */
+export function trialExpiryLabel(status: string, x: ExpiryInfo | null): string {
+  if (!x) return '';
+  if (x.past) return status === 'ACTIVE' ? 'Ending now' : x.label.replace(/^Expired/, 'Ended');
+  if (x.msLeft < HOUR_MS) return `${Math.max(1, Math.floor(x.msLeft / 60_000))}m left`;
+  return x.label;
+}
+
+/** Where an ended trial sends the client. */
+export const TRIAL_NEXT_HREF = '/catalog';
+export const TRIAL_NEXT_LABEL = 'Browse plans';
 
 const HOLD_LABEL = { confirming: 'Payment confirming', underpaid: 'Payment incomplete' } as const;
 

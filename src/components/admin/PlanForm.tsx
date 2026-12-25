@@ -38,6 +38,7 @@ const DEFAULTS: PlanInput = {
   protocols: 'HTTP, SOCKS5', rotation: 'Sticky', traffic: 'Unlimited', active: true,
   autoProvision: true, autoRenewDefault: true, renewalAllowed: true, preRenewalReminderHours: null,
   renewalDiscountPct: 0, lowCapacityThresholdPct: null,
+  promo: false, termHours: null,
 };
 
 // Create-mode initial: text/number/select fields empty (Choose… / placeholder),
@@ -47,6 +48,7 @@ const CREATE_BLANK: Record<string, unknown> = {
   durationDays: '', price: '', currency: 'USD', availableQuota: '', protocols: '', rotation: '', traffic: '',
   active: true, autoProvision: true, autoRenewDefault: true, renewalAllowed: true,
   preRenewalReminderHours: '', renewalDiscountPct: '', lowCapacityThresholdPct: null,
+  promo: false, termHours: '',
 };
 
 const CAP_LABEL: Record<string, string> = { 'sold-out': 'Sold out', low: 'Low availability', available: 'Available' };
@@ -72,7 +74,9 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
     if (isCreate) {
       const required: Array<[unknown, string]> = [
         [typeof form.name === 'string' ? form.name.trim() : form.name, 'Plan name'],
-        [form.visibility, 'Visibility'], [form.durationDays, 'Duration'], [form.price, 'Price'],
+        [form.visibility, 'Visibility'],
+        form.promo ? [form.termHours, 'Term (hours)'] : [form.durationDays, 'Duration'],
+        [form.price, 'Price'],
         [form.currency, 'Currency'], [form.availableQuota, 'Available quota'],
         [form.carrier, 'Carrier'], [form.region, 'Location'], [form.pool, 'Proxy pool'],
       ];
@@ -89,7 +93,11 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
     const payload: PlanInput = {
       ...(rest as PlanInput),
       active: isCreate ? formActive : (initial.active ?? true),
-      durationDays: num(form.durationDays),
+      // A promo plan is sold in hours: the server stores durationDays = 0 and
+      // forces renewal / auto-renew off (lib/promo.ts) whatever is sent here.
+      durationDays: form.promo ? 0 : num(form.durationDays),
+      promo: !!form.promo,
+      termHours: form.promo ? (form.termHours === '' || form.termHours == null ? null : num(form.termHours)) : null,
       price: num(form.price),
       availableQuota: num(form.availableQuota),
       preRenewalReminderHours: form.preRenewalReminderHours === '' || form.preRenewalReminderHours == null ? null : num(form.preRenewalReminderHours),
@@ -156,11 +164,17 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
   // Canon: the same 3 switches on create AND edit. Active is not a form
   // toggle — the status lives in the edit header chip and is changed through
   // the Disable/Enable action (requires a reason, logged), never via Save.
-  const toggles = [
-    Toggle('autoRenewDefault', 'Auto-renew default', AUTO_RENEW_TIP),
-    Toggle('autoProvision', 'Auto-provision on payment confirm', AUTO_PROVISION_TIP),
-    Toggle('renewalAllowed', 'Renewal allowed', RENEWAL_ALLOWED_TIP),
-  ];
+  // A promo plan (Trial) is never renewed, so only the provisioning switch
+  // is a choice; the other two are fixed off by the server (lib/promo.ts).
+  const isPromo = !!form.promo;
+  const toggles = isPromo
+    ? [Toggle('autoProvision', 'Auto-provision on payment confirm', AUTO_PROVISION_TIP)]
+    : [
+        Toggle('autoRenewDefault', 'Auto-renew default', AUTO_RENEW_TIP),
+        Toggle('autoProvision', 'Auto-provision on payment confirm', AUTO_PROVISION_TIP),
+        Toggle('renewalAllowed', 'Renewal allowed', RENEWAL_ALLOWED_TIP),
+      ];
+  const PROMO_TIP = 'A promo plan (Trial) is sold in hours. Each client account can buy it once, one proxy. It is not renewed and has no grace period: when the term ends the order expires and its proxy is released. Only one promo plan can be active at a time. This choice is fixed once the plan is created.';
 
   const formPanel = (
     <div className="panel">
@@ -196,9 +210,32 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
       </div>
 
       <div className="panel-section">
+        <div className="panel-title">Plan type<span className="help-tip" data-tip={PROMO_TIP}>i</span></div>
+        {isCreate ? (
+          <div className="toggle-row">
+            <label onClick={() => set('promo', !form.promo)}>
+              <span className={`toggle-v2 ${isPromo ? 'on' : ''}`} />
+              <span className="toggle-label">Promo plan (Trial) — sold in hours, one per account, no renewal</span>
+            </label>
+          </div>
+        ) : (
+          <div className="help-text" style={{ margin: 0 }}>
+            {isPromo
+              ? <>Promo plan (Trial): one per account, one proxy, no renewal, no grace period. Clients buy it at <span className="mono">/checkout?plan={planId}</span>. The plan type cannot be changed after creation.</>
+              : <>Regular plan, sold in days. The plan type cannot be changed after creation.</>}
+          </div>
+        )}
+      </div>
+
+      <div className="panel-section">
         <div className="panel-title">Commercial Setup</div>
         <div className="commercial-grid">
-          {Sel('durationDays', 'Duration', catalog.durations, true)}
+          {isPromo ? (
+            <div className="form-field">
+              <div className="form-label">Term (hours) <span className="req">*</span><span className="help-tip" data-tip="How long a trial runs after it is activated: 1 to 72 whole hours. The sweep closes orders every 5 minutes, so a trial can run up to 5 minutes longer.">i</span></div>
+              <input className="form-input" type="number" min={1} max={72} step={1} value={form.termHours ?? ''} onChange={e => set('termHours', e.target.value === '' ? '' : parseInt(e.target.value, 10))} placeholder="e.g. 1" />
+            </div>
+          ) : Sel('durationDays', 'Duration', catalog.durations, true)}
           <div className="form-field">
             <div className="form-label">Price <span className="req">*</span><span className="help-tip" data-tip="Per-plan price in the selected Currency. Each plan carries its own price — there is no flat fallback.">i</span></div>
             <input className="form-input" type="number" min={0} max={99999} step={0.01} value={form.price} onChange={e => setNum('price', e.target.value)} placeholder="e.g. 50" />
@@ -217,10 +254,10 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
             <div className="form-label">Low-capacity threshold (%)<span className="help-tip" data-tip="Per-plan override of the global default in Settings → Notifications. Leave blank to inherit the global value (85%).">i</span></div>
             <input className="form-input" type="number" min={0} max={100} step={1} value={form.lowCapacityThresholdPct ?? ''} onChange={e => set('lowCapacityThresholdPct', e.target.value === '' ? null : parseInt(e.target.value, 10))} placeholder="Inherit global" />
           </div>
-          <div className="form-field">
+          {!isPromo && <div className="form-field">
             <div className="form-label">Renewal discount<span className="help-tip" data-tip="Applied to every renewal payment for this plan. 0% = full price.">i</span></div>
             <input className="form-input" type="number" min={0} max={100} step={1} value={form.renewalDiscountPct} onChange={e => setNum('renewalDiscountPct', e.target.value)} placeholder="0%" />
-          </div>
+          </div>}
         </div>
       </div>
 
@@ -248,6 +285,11 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
               72h default. Grace moved OFF the plan 2026-08-12 — it's a client
               attribute now (tier default + per-client override on the client
               card; global tiers under Settings → Orders & renewals). */}
+          {isPromo ? (
+            <div className="lifecycle-col">
+              <div className="help-text" style={{ margin: 0 }}>A trial is never renewed: auto-renew, manual renewal and the renewal reminder are off for this plan. There is no grace period — the proxy is released when the term ends.</div>
+            </div>
+          ) : (
           <div className="lifecycle-col">
             <div className="lifecycle-fields">
               <div className="form-field">
@@ -256,6 +298,7 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
               </div>
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>
@@ -295,6 +338,7 @@ export function PlanForm({ mode, planId, sku, initial, catalog, capacity, canDel
             {/* Server truth (initial), not form state: the Disable/Enable
                 action refreshes the page — the chip must follow it. */}
             <span className={`chip ${isActive ? 'active' : 'expired'}`}>{isActive ? 'Active' : 'Disabled'}</span>
+            {isPromo && <span className="chip accent">Promo</span>}
             <span className="badge-soft">{sku ?? planId}</span>
           </div>
         </div>

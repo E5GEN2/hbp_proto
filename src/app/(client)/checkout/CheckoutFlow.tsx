@@ -7,7 +7,7 @@ import { useToast } from '@/components/ui/Toast';
 import { durationLabel, tierFeatures, planDisplayName } from '@/lib/catalog';
 import { FormSelect } from '@/components/ui/FormSelect';
 import { CryptoPayPanel, CoinSelect, useCoinList, type PayPanelData } from '@/components/client/CryptoPayPanel';
-import { CRYPTO_MIN_USD } from '@/lib/np-coins';
+import { CRYPTO_MIN_USD, promoCoins } from '@/lib/np-coins';
 import { CompletePaymentActions } from './CompletePaymentActions';
 import { SoldOutModal } from '@/components/client/SoldOutModal';
 import { signalStructural } from '@/lib/nav-history';
@@ -24,7 +24,7 @@ const IconQr = () => <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height
 const IconWarning = () => <svg viewBox="0 0 24 24"><path d="M12 2l11 19H1L12 2z" /><path d="M12 9v5M12 17.5h.01" /></svg>;
 
 export function CheckoutFlow({
-  duration, qty: qtyInit, autoExtend: autoExtendInit, location: locationInit, step: stepInit, balance, plans, allowCard = true, allowCrypto = true, renewOf, renewExpiry, autoRenewEditable = false, renewalDiscount = null, clientDiscount = null, allSoldOut = false,
+  duration, qty: qtyInit, autoExtend: autoExtendInit, location: locationInit, step: stepInit, balance, plans, allowCard = true, allowCrypto = true, renewOf, renewExpiry, autoRenewEditable = false, renewalDiscount = null, clientDiscount = null, allSoldOut = false, trial = null,
 }: {
   duration: number;
   qty: number;
@@ -51,11 +51,16 @@ export function CheckoutFlow({
   // the public one; renewal mode covers it via renewalDiscount instead.
   clientDiscount?: { label: string } | null;
   allSoldOut?: boolean; // every location at capacity → sold-out → Telegram dialog on arrival
+  // Promo plan (Trial) mode — /checkout?plan=<id>. One proxy, one per account,
+  // never renewed: the quantity is fixed, there is no auto-extend switch, and
+  // crypto offers only the coins that accept an amount this small
+  // (np-coins.ts promoCoins). The server enforces all of it (place route).
+  trial?: { termLabel: string } | null;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [step, setStep] = useState(stepInit);
-  const [qty, setQty] = useState(Math.max(1, qtyInit));
+  const [qty, setQty] = useState(trial ? 1 : Math.max(1, qtyInit));
   const [location, setLocation] = useState(locationInit);
   // Auto-renew: until the client touches the switch it follows the selected
   // plan's "Auto-renew default" (audit PUR-02), also when the location — and
@@ -85,7 +90,7 @@ export function CheckoutFlow({
   const directCrypto = (coinList.coins?.length ?? 0) > 0;
 
   const plan = useMemo(() => plans.find(p => p.region === location) ?? plans[0], [plans, location]);
-  const autoExtend = autoExtendChoice ?? plan.autoRenewDefault;
+  const autoExtend = trial ? false : (autoExtendChoice ?? plan.autoRenewDefault);
   // In the URL only when it is a choice: a mirrored default would come back
   // as "the client chose this" after a reload or a deposit round-trip.
   const autoExtendParam = autoExtendChoice === null ? '' : `&autoExtend=${autoExtendChoice ? '1' : '0'}`;
@@ -94,15 +99,26 @@ export function CheckoutFlow({
   // Flat crypto floor ($10): NOWPayments' real create minimum is ~$7–9 and its
   // per-coin min endpoint is unreliable, so block a sub-$10 crypto order up
   // front with a clear note instead of a server-side rejection after "Buy now".
-  const belowMin = paymentMethod === 'crypto' && total < CRYPTO_MIN_USD;
-  const label = durationLabel(duration);
+  // A trial is below the floor by design: it is paid with the coins measured
+  // to accept an amount this small, or from balance when there are none.
+  const trialCoinCodes = trial ? promoCoins(total).map(c => c.code) : null;
+  const cryptoOffered = allowCrypto && (!trialCoinCodes || trialCoinCodes.length > 0);
+  const offeredCoins = trialCoinCodes && coinList.coins ? coinList.coins.filter(c => trialCoinCodes.includes(c.code)) : coinList.coins;
+  const belowMin = !trial && paymentMethod === 'crypto' && total < CRYPTO_MIN_USD;
+  const label = trial ? `Trial · ${trial.termLabel}` : durationLabel(duration);
+  const planName = trial ? label : planDisplayName(duration);
+  // The checkout address of this cart: a trial is addressed by its plan id
+  // (it has no duration card), everything else by duration + location.
+  const cartPath = trial
+    ? `/checkout?plan=${encodeURIComponent(plan.id)}`
+    : `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}${autoExtendParam}`;
   // Deposit round-trip must preserve the CONFIGURED cart (trace finds #6/#14/#16):
   // renewOf is load-bearing (its absence turns a renewal into a brand-new order);
   // qty/location/autoExtend live only in client state and would otherwise reset
   // on return. page.tsx already reads all of these back from searchParams.
   const returnTo = renewOf
     ? `/checkout?renewOf=${renewOf}&step=payment${typeof renewExpiry === 'number' ? `&exp=${renewExpiry}` : ''}`
-    : `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}${autoExtendParam}&step=payment`;
+    : `${cartPath}&step=payment`;
   const depositLink = `/checkout?kind=deposit&returnTo=${encodeURIComponent(returnTo)}`;
 
   // Mirror the live cart into the URL (non-renewal) so window.location always
@@ -115,9 +131,9 @@ export function CheckoutFlow({
   useEffect(() => {
     if (renewOf) return;
     const urlStep = step === 'details' ? 'details' : 'payment';
-    const url = `/checkout?duration=${duration}&qty=${qty}&location=${encodeURIComponent(location)}${autoExtendParam}&step=${urlStep}`;
+    const url = `${cartPath}&step=${urlStep}`;
     window.history.replaceState(window.history.state, '', url);
-  }, [renewOf, duration, qty, location, autoExtendParam, step]);
+  }, [renewOf, cartPath, step]);
 
   // Addressable confirmation URL (trace find #3/#8): instant + settled crypto
   // land here instead of transient wizard state, so reload/Back shows the
@@ -161,6 +177,13 @@ export function CheckoutFlow({
       // charged; the refresh re-renders the page, which now shows "This order
       // has changed" instead of the form (the end date in the URL is stale).
       if (r.status === 409 && j.expiryChanged) {
+        setErr(j.error);
+        router.refresh();
+        return;
+      }
+      // The trial was already used on this account (one per account). Nothing
+      // was charged; the refresh re-renders the page as "Trial already used".
+      if (r.status === 409 && j.promoUsed) {
         setErr(j.error);
         router.refresh();
         return;
@@ -248,7 +271,7 @@ export function CheckoutFlow({
 
   const summaryRows = (
     <div className="panel-body flush">
-      <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planDisplayName(duration)}</span></div>
+      <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planName}</span></div>
       <div className="kv-row"><span className="kv-label">Location</span><span className="kv-val">{plan.region}</span></div>
       <div className="kv-row"><span className="kv-label">Quantity</span><span className="kv-val">{qty}</span></div>
       <div className="kv-row"><span className="kv-label">Price per proxy</span><span className="kv-val">{money(plan.price)}</span></div>
@@ -316,7 +339,7 @@ export function CheckoutFlow({
           <div className="grid-left">
             <div className="checkout-details-row">
               <div className="panel">
-                <div className="panel-header"><span className="panel-title">{label} · Mobile proxies</span></div>
+                <div className="panel-header"><span className="panel-title">{trial ? `${label} · Mobile proxy` : `${label} · Mobile proxies`}</span></div>
                 <div className="panel-body">
                   <div className="duration-meta">
                     <div>
@@ -325,14 +348,21 @@ export function CheckoutFlow({
                     </div>
                   </div>
                   <ul className="plan-card-features">
-                    {tierFeatures(duration).map(f => <li key={f}>{f}</li>)}
+                    {(trial
+                      ? ['5G mobile IP', 'Unlimited bandwidth', 'Dedicated access', `Runs for ${trial.termLabel} from activation`]
+                      : tierFeatures(duration)).map(f => <li key={f}>{f}</li>)}
                   </ul>
                 </div>
                 {/* New orders only. A renewal never writes autoRenew (the place
                     route's renewal branch ignores autoExtend), so a switch here
                     would show a choice that is not saved (audit PUR-01). The
                     renewal panel shows the stored value read-only instead. */}
-                {!renewOf && (
+                {trial && (
+                  <div className="panel-footer">
+                    <span className="help-text" style={{ margin: 0 }}>One trial per account. It is not renewed — when it ends, choose a regular plan to continue.</span>
+                  </div>
+                )}
+                {!renewOf && !trial && (
                   <div className="panel-footer">
                     <span className="toggle-row-title" style={{ flex: 1 }}>Auto-extend this order when it expires</span>
                     <span className={`toggle ${autoExtend ? 'on' : ''}`} onClick={() => setAutoExtendChoice(!autoExtend)} style={{ cursor: 'pointer' }} role="switch" aria-checked={autoExtend} />
@@ -388,11 +418,11 @@ export function CheckoutFlow({
                   <div className="panel-header"><span className="panel-title">Quantity</span></div>
                   <div className="panel-body">
                     <div className="qty-stepper">
-                      <button className="qty-btn" aria-label="Decrease" disabled={qty <= 1} onClick={() => setQty(q => Math.max(1, q - 1))}>−</button>
+                      <button className="qty-btn" aria-label="Decrease" disabled={!!trial || qty <= 1} onClick={() => setQty(q => Math.max(1, q - 1))}>−</button>
                       <input className="qty-input" type="text" value={qty} readOnly />
-                      <button className="qty-btn" aria-label="Increase" disabled={qty >= plan.available} onClick={() => setQty(q => Math.min(plan.available, q + 1))}>+</button>
+                      <button className="qty-btn" aria-label="Increase" disabled={!!trial || qty >= plan.available} onClick={() => setQty(q => Math.min(plan.available, q + 1))}>+</button>
                     </div>
-                    <div className="help-text">Up to {plan.available} {plan.available === 1 ? 'proxy' : 'proxies'} available at this location.</div>
+                    <div className="help-text">{trial ? 'A trial is one proxy.' : `Up to ${plan.available} ${plan.available === 1 ? 'proxy' : 'proxies'} available at this location.`}</div>
                   </div>
                 </div>
               </div>
@@ -418,13 +448,13 @@ export function CheckoutFlow({
             <div className="panel">
               <div className="panel-header"><span className="panel-title">Payment method</span></div>
               <div className="panel-body">
-                {allowCrypto && (
+                {cryptoOffered && (
                   <>
                     <PayRow icon={<IconBitcoin />} selected={paymentMethod === 'crypto'} onClick={() => setPaymentMethod('crypto')}
-                      title="Crypto" caption={<>Order activates after on-chain confirmation.</>} />
+                      title="Crypto" caption={trial ? <>Order activates after on-chain confirmation. Only the coins that accept an amount this small are offered.</> : <>Order activates after on-chain confirmation.</>} />
                     {paymentMethod === 'crypto' && (
                       <CoinSelect totalUsd={total} value={payCoin} onChange={setPayCoin}
-                        coins={coinList.coins} loading={coinList.loading} error={coinList.error} onRetry={coinList.retry} />
+                        coins={offeredCoins} loading={coinList.loading} error={coinList.error} onRetry={coinList.retry} />
                     )}
                   </>
                 )}
@@ -480,7 +510,7 @@ export function CheckoutFlow({
             <>
               <div style={{ width: '100%', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', background: 'var(--surface)', padding: '4px 0' }}>
                 <div className="kv-row"><span className="kv-label">{renewOf ? 'Renews order' : 'Order'}</span><span className="kv-val mono">{orderId}</span></div>
-                <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planDisplayName(duration)}</span></div>
+                <div className="kv-row"><span className="kv-label">Plan</span><span className="kv-val">{planName}</span></div>
                 <div className="kv-row"><span className="kv-label">Location</span><span className="kv-val">{plan.region}</span></div>
                 <div className="kv-row"><span className="kv-label">Quantity</span><span className="kv-val">{qty}</span></div>
               </div>

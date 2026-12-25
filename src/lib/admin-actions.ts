@@ -46,9 +46,13 @@ export const markPaidAction = guarded(async function markPaidAction(paymentId: s
   if (receivedAmount !== undefined && pay?.orderId) {
     throw new Error('Amount received applies to balance deposits only — an order payment is confirmed in full or refunded.');
   }
-  if (pay?.orderId && (pay.status === 'FAILED' || pay.status === 'CANCELLED' || pay.status === 'MANUAL_REVIEW')) {
-    const ord = await prisma.order.findUnique({ where: { id: pay.orderId }, select: { status: true } });
-    if (ord && ord.status !== 'NEW' && ord.status !== 'CANCELLED') {
+  // A trial order takes this route for a live AWAITING charge too: a trial is
+  // never renewed, so any charge confirmed after its order left NEW is
+  // credited to the balance (settle-payment.ts), never used to extend it.
+  if (pay?.orderId) {
+    const ord = await prisma.order.findUnique({ where: { id: pay.orderId }, select: { status: true, plan: { select: { promo: true } } } });
+    const dead = pay.status === 'FAILED' || pay.status === 'CANCELLED' || pay.status === 'MANUAL_REVIEW';
+    if (ord && ord.status !== 'NEW' && ord.status !== 'CANCELLED' && (dead || (ord.plan?.promo && pay.status === 'AWAITING'))) {
       const r = await settleAwaitingPayment(paymentId, `MarkPaid by ${actor.name ?? actor.id}`, { resurrectFailed: true });
       bust();
       return r;

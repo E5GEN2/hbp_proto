@@ -2,6 +2,7 @@
 // no native deps, safe in the Next server runtime. Standard Helvetica fonts:
 // invoice content is ASCII/English by design.
 
+import { isPromoPlan, termLabel } from './plan-term';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { Prisma } from '@/generated/prisma/client';
 import { appUrl } from './app-url';
@@ -74,7 +75,7 @@ export async function buildInvoicePdf(inv: InvoiceWithRelations): Promise<Uint8A
   page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness: 0.7, color: LINE });
 
   const description = inv.order
-    ? `${inv.order.plan.name} — ${inv.order.qty} × ${inv.order.plan.durationDays}-day mobile proxy (order ${inv.order.id})`
+    ? `${inv.order.plan.name} — ${inv.order.qty} × ${isPromoPlan(inv.order.plan) ? `${termLabel(inv.order.plan)} trial` : `${inv.order.plan.durationDays}-day`} mobile proxy (order ${inv.order.id})`
     : 'Account balance top-up';
   const amount = Number(inv.amount);
 

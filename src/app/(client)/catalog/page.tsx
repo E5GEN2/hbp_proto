@@ -12,7 +12,7 @@ export default async function CatalogPage() {
   const [me, plans, soldOutDurations] = await Promise.all([
     prisma.user.findUnique({ where: { id: session!.user.id } }),
     prisma.plan.findMany({
-      where: { active: true, visibility: 'PUBLIC', deletedAt: null },
+      where: { active: true, visibility: 'PUBLIC', deletedAt: null, promo: false }, // plan cards never show the promo plan
       orderBy: { durationDays: 'asc' },
     }),
     fullySoldOutDurations(),

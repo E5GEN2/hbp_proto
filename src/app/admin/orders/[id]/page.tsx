@@ -6,7 +6,8 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
-import { loadTierGraceHours, effectiveGraceHours, renewalClosed } from '@/lib/grace';
+import { loadTierGraceHours, orderGraceHours, renewalClosed } from '@/lib/grace';
+import { isPromoPlan } from '@/lib/plan-term';
 import { orderTimeSignal, timeSignalChip, msToShort } from '@/lib/order-signals';
 import { endOrderNowGate, DUTY_EXCEPTIONS, dutyDiedWithTerm } from '@/lib/end-order';
 import { SignalChip } from '@/components/admin/SignalChip';
@@ -79,7 +80,8 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
   // time-horizon chip and the End-order gate below.
   const tierGrace = await loadTierGraceHours();
   const nowMs = Date.now();
-  const graceEndMs = order.expiresAt ? order.expiresAt.getTime() + effectiveGraceHours(order.client, tierGrace) * 3_600_000 : null;
+  const promoOrder = isPromoPlan(order.plan); // Trial: no grace, no renewal, no Extend
+  const graceEndMs = order.expiresAt ? order.expiresAt.getTime() + orderGraceHours(order.plan, order.client, tierGrace) * 3_600_000 : null;
   const inGrace = graceEndMs !== null && nowMs <= graceEndMs;
   // "End order now" (owner ask 2026-09-05, ORD-21399): the SAME pure gate the
   // server transition enforces — past due, ACTIVE / EXPIRED-in-grace /
@@ -230,7 +232,7 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
     // grace end (step 1b′, dutyDiedWithTerm) — say when, and never suggest an
     // action that does not exist on this page.
     const dutyLabel = EXC_LABEL[order.exception]?.short ?? order.exception;
-    const dutyDies = dutyDiedWithTerm({ status: order.status, exception: order.exception, liveAssignments: activeAssignments, expiresAt: order.expiresAt, graceHours: effectiveGraceHours(order.client, tierGrace) }, nowMs);
+    const dutyDies = dutyDiedWithTerm({ status: order.status, exception: order.exception, liveAssignments: activeAssignments, expiresAt: order.expiresAt, graceHours: orderGraceHours(order.plan, order.client, tierGrace) }, nowMs);
     nextTone = 'failed';
     nextLabel = endGate.ok
       ? `Stale “${dutyLabel}” — term ended; End order now clears it`
@@ -251,7 +253,9 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
     // gone; a plan that stopped offering renewals wins over all of it.
     nextTone = 'completed';
     const closed = renewalClosed(order.expiresAt, activeAssignments, order.client, tierGrace, nowMs);
-    nextLabel = !order.plan.renewalAllowed
+    nextLabel = promoOrder
+      ? (activeAssignments > 0 ? 'None — trial ended · the sweep releases its proxy on the next tick' : 'None — trial ended · a trial is not renewed; the client can buy a regular plan')
+      : !order.plan.renewalAllowed
       ? (closed ? 'None — expired · renewal not offered on this plan · client can Buy again' : 'None — expired · renewal not offered on this plan')
       : inGrace ? `None — expired · client can Renew until ${fmtAdminStamp(new Date(graceEndMs))}`
       : !closed ? `None — expired · proxies held past grace · client can still Renew${endGate.ok ? ' — or End order now' : ''}`
@@ -367,12 +371,12 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
 
   let actions: ReactNode[];
   if (isCancelled) actions = withRefund([noteBtn]);                            // terminal — extend/resume invalid
-  else if (isExpired) actions = withRefund([extendBtn, ...endNow, noteBtn]);   // renew · end now (proxies still bound in grace)
+  else if (isExpired) actions = withRefund([...(promoOrder ? [] : [extendBtn]), ...endNow, noteBtn]);   // renew · end now (proxies still bound in grace)
   else if (isSuspended) actions = withRefund([resumeBtn, ...endNow, noteBtn, cancelBtn]); // end now = the past-due rescue (never Suspend → Cancel)
   // Assign rides the deficit, not the status branch: a partially-assigned
   // PROVISIONING order (owner report, ORD-86071) and an ACTIVE order that
   // lost a proxy both need a top-up path — showAssign gates on qtyNeeded>0.
-  else if (isActive) actions = withRefund([...(showAssign ? [assignBtn] : []), extendBtn, ...endNow, noteBtn, suspendBtn, cancelBtn]);  // cancel at any moment (owner ask 2026-09-04); suspend stays the reversible option; end now only once past due
+  else if (isActive) actions = withRefund([...(showAssign ? [assignBtn] : []), ...(promoOrder ? [] : [extendBtn]), ...endNow, noteBtn, suspendBtn, cancelBtn]);  // cancel at any moment (owner ask 2026-09-04); suspend stays the reversible option; end now only once past due
   else if (isProv && hasProxy) actions = withRefund([...(showAssign ? [assignBtn] : []), noteBtn, suspendBtn, cancelBtn]);
   else if (isProv && !hasProxy) actions = withRefund([...(showAssign ? [assignBtn] : []), noteBtn, cancelBtn]);
   else actions = withRefund([...(showAssign ? [assignBtn] : []), noteBtn, cancelBtn]); // NEW / AWAITING / PENDING_RENEWAL
@@ -432,6 +436,7 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
             <div className="detail-id">{order.id}</div>
             <div className="detail-chips">
               <span className={`chip ${statusClass}`}>{cap(order.status.replace(/_/g, ' '))}</span>
+              {promoOrder && <span className="chip accent" title="Promo plan: one per account, no grace period, no renewal">Trial</span>}
               {/* One renderer for the horizon chip everywhere (phase 2) — the
                   tip wording, passed-boundary rule included, lives in
                   timeSignalChip. */}
@@ -587,11 +592,14 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
                 {!order.expiresAt && order.customExpiresAt && order.status !== 'CANCELLED' && (
                   <div className="kv-row"><span className="kv-key">Custom expiry</span><span className="kv-val">{fmtAdminStamp(order.customExpiresAt)} <span className="muted">· applies at activation</span></span></div>
                 )}
-                <div className="kv-row"><span className="kv-key">Auto-renew</span><span className="kv-val"><span className={`chip ${order.autoRenew ? 'active' : 'expired'}`}>{order.autoRenew ? 'ON' : 'OFF'}</span></span></div>
+                {promoOrder
+                  ? <div className="kv-row"><span className="kv-key">Renewal</span><span className="kv-val muted">Not renewed · released at term end</span></div>
+                  : <div className="kv-row"><span className="kv-key">Auto-renew</span><span className="kv-val"><span className={`chip ${order.autoRenew ? 'active' : 'expired'}`}>{order.autoRenew ? 'ON' : 'OFF'}</span></span></div>}
               </div>
             </div>
 
-            <RenewalDiscountPanel
+            {/* A trial is never renewed, so a renewal discount has nothing to apply to. */}
+            {!promoOrder && <RenewalDiscountPanel
               orderId={order.id}
               active={order.status !== 'CANCELLED'}
               planRenewalPct={order.plan.renewalDiscountPct}
@@ -599,7 +607,7 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
               current={order.renewalDiscountValue != null
                 ? { value: Number(order.renewalDiscountValue), isPercent: order.renewalDiscountIsPercent ?? true, cyclesLeft: order.renewalDiscountCyclesLeft }
                 : null}
-            />
+            />}
 
             <EntityActivityWidget
               objectType="ORDER"

@@ -1,3 +1,4 @@
+import { termLabel } from '@/lib/plan-term';
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
 import { prisma } from '@/lib/prisma';
@@ -57,7 +58,7 @@ export default async function AdminPlansPage(props: { searchParams: Promise<Reco
       : (p.availableQuota > 0 && available / p.availableQuota < 0.15 ? 'low' : 'available');
     return {
       id: p.id, name: p.name, carrier: p.carrier, region: p.region, pool: p.pool,
-      durationDays: p.durationDays, price: Number(p.price), quota: p.availableQuota,
+      durationDays: p.durationDays, termText: termLabel(p), promo: p.promo, price: Number(p.price), quota: p.availableQuota,
       allocated, available, capacityState, active: p.active,
     };
   });

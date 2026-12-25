@@ -128,7 +128,14 @@ export async function consumeRenewalDiscountCycle(
 // the anchor stays at expiresAt for the normal case (grace ≪ duration); `now`
 // is used only in the degenerate "term already fully elapsed" case.
 export function renewalBase(expiresAt: Date | null, durationDays: number, now: Date): Date {
-  if (expiresAt && expiresAt.getTime() + durationDays * 86_400_000 > now.getTime()) return expiresAt;
+  return renewalBaseMs(expiresAt, durationDays * 86_400_000, now);
+}
+
+/** renewalBase for a term given in milliseconds — what the money paths call
+ *  with planTermMs(plan), so the same rule holds for a term of any length
+ *  (lib/plan-term.ts). */
+export function renewalBaseMs(expiresAt: Date | null, termMs: number, now: Date): Date {
+  if (expiresAt && expiresAt.getTime() + termMs > now.getTime()) return expiresAt;
   return now;
 }
 

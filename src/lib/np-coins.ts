@@ -26,7 +26,13 @@ export const CRYPTO_MIN_USD = 10;
 // coin can still be refused at create time, and the client then sees the
 // processor's message and can pick another coin or pay from balance.
 export const PROMO_CRYPTO_FLOOR_USD = 1;
-export const PROMO_COINS: readonly string[] = [];
+// Probe 2026-12-25 (live merchant account, one unpaid $1 floating-rate charge
+// per coin): 10 of 12 accepted. Refused as "less than minimal": USDTTRC20,
+// USDTSOL. Accepted does not mean cheap for the payer: on Ethereum (ETH,
+// USDTERC20, USDC) and Bitcoin the network fee can exceed the $1 itself.
+export const PROMO_COINS: readonly string[] = [
+  'BTC', 'ETH', 'LTC', 'TRX', 'SOL', 'USDTBSC', 'USDTERC20', 'USDCBSC', 'USDC', 'USDCSOL',
+];
 
 /** Coins a promo purchase of `totalUsd` may be paid with. */
 export function promoCoins(totalUsd: number): NpCoin[] {

@@ -514,7 +514,7 @@ model Proxy {
   upstreamResetClaimedAt DateTime?
   upstreamResetError     String?
   upstreamResetManual    Boolean   @default(false) // the system cannot finish it; waits for an admin
-  upstreamResetPwHash    String?   // sha256 of the password the previous client had
+  upstreamResetPwHash    String?   // salted fingerprint (scrypt) of the password the previous client had
   upstreamDeviceId       String?   // provider device id, learned on the first reset
 
   assignments       Assignment[]

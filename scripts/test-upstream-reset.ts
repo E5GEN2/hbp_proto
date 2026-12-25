@@ -112,7 +112,9 @@ eq('reminder names both causes, never says "retried"', [/2 proxies wait for an a
 eq('reminder for one', /1 proxy waits for an admin/.test(formatResetReminder(['PXY-1'], [])), true);
 
 // ── password fingerprint ───────────────────────────────────────────────────
-eq('same password → same fingerprint; another → another; never the password itself', [passwordHash('pw1') === passwordHash('pw1'), passwordHash('pw1') === passwordHash('pw2'), passwordHash('pw1').includes('pw1'), passwordHash('pw1').length], [true, false, false, 64]);
+eq('same password → same fingerprint; another → another; never the password itself', [passwordHash('pw1', 'P1') === passwordHash('pw1', 'P1'), passwordHash('pw1', 'P1') === passwordHash('pw2', 'P1'), passwordHash('pw1', 'P1').includes('pw1'), passwordHash('pw1', 'P1').length], [true, false, false, 64]);
+eq('the same password on another proxy → another fingerprint', passwordHash('pw1', 'P1') === passwordHash('pw1', 'P2'), false);
+{ const t0 = Date.now(); for (let i = 0; i < 200; i++) passwordHash('pw' + i, 'P1'); eq('200 fingerprints (one big order) stay under 3 s', Date.now() - t0 < 3000, true); }
 eq('a release keeps the fingerprint; a finished reset drops it', [(releasedProxyData(now, true, true, 'abc') as R).upstreamResetPwHash, (releasedProxyData(now, true, true, 'abc') as R).upstreamResetManual, (resetDoneData(now, true) as R).upstreamResetPwHash, (resetDoneData(now, true) as R).upstreamResetManual], ['abc', false, null, false]);
 eq('bulk delete: refused while the reset waits', [proxyBulkEligible('delete', { id: 'P', status: 'RELEASED', currentOrderId: null, resetPending: true }), proxyBulkEligible('delete', { id: 'P', status: 'RELEASED', currentOrderId: null })], [false, true]);
 

@@ -1674,7 +1674,7 @@ async function queueResetIfNeeded(
   const changedSince = !!proxy.passwordRotatedAt && proxy.passwordRotatedAt.getTime() > last!.releasedAt!.getTime();
   const r = await tx.proxy.updateMany({
     where: { id: proxy.id, status: fromStatus, upstreamResetPending: false },
-    data: { ...releasedProxyData(now, true, true, changedSince ? null : passwordHash(proxy.password))!, health: 'HEALTHY' },
+    data: { ...releasedProxyData(now, true, true, changedSince ? null : passwordHash(proxy.password, proxy.id))!, health: 'HEALTHY' },
   });
   if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
   return true;
@@ -1738,7 +1738,7 @@ export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confi
     if (!mode) throw new Error(kind === 'override' ? 'This reset is closed with "Confirm manual reset"' : RESET_COPY.waitForSystem);
     // The password is the one thing the portal can check: while the system
     // has not changed it, it must differ from the one the previous client had.
-    if (proxy.upstreamResetStep === 0 && proxy.upstreamResetPwHash && passwordHash(proxy.password) === proxy.upstreamResetPwHash) {
+    if (proxy.upstreamResetStep === 0 && proxy.upstreamResetPwHash && passwordHash(proxy.password, proxy.id) === proxy.upstreamResetPwHash) {
       throw new Error(RESET_COPY.samePassword);
     }
     const same = { id: proxyId, upstreamResetPending: true, status: proxy.status, upstreamResetStep: proxy.upstreamResetStep, upstreamResetClaimedAt: proxy.upstreamResetClaimedAt };

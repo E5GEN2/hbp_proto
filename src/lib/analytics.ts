@@ -63,29 +63,55 @@ export const FUNNEL_STEPS = [
   { key: 'paid', label: 'Paid' },
 ] as const;
 export type FunnelKey = (typeof FUNNEL_STEPS)[number]['key'];
-export type FunnelCounts = Record<FunnelKey, number>;
+/**
+ * Funnel step counts (distinct people) plus the media-buying figures:
+ * trials = people who started a trial, purchases = confirmed payments (orders
+ * and renewals, not balance top-ups), revenue = their USD total.
+ */
+export type FunnelCounts = Record<FunnelKey, number> & { trials: number; purchases: number; revenue: number };
 export type SrcRow = { src: string | null } & FunnelCounts;
+const SUM_KEYS = [...FUNNEL_STEPS.map(s => s.key), 'trials', 'purchases', 'revenue'] as const;
 
-export const emptyFunnel = (): FunnelCounts => ({ visitors: 0, landing: 0, register: 0, signup: 0, verified: 0, checkout: 0, placed: 0, paid: 0 });
+export const emptyFunnel = (): FunnelCounts => ({ visitors: 0, landing: 0, register: 0, signup: 0, verified: 0, checkout: 0, placed: 0, paid: 0, trials: 0, purchases: 0, revenue: 0 });
+
+const addInto = (out: FunnelCounts, r: FunnelCounts) => {
+  for (const k of SUM_KEYS) out[k] += Number(r[k]) || 0;
+  out.revenue = Math.round(out.revenue * 100) / 100;
+};
 
 /** Sums per-src rows into one funnel. Exact: each person has exactly one src row. */
 export function sumFunnel(rows: SrcRow[], filter = ''): FunnelCounts {
   const out = emptyFunnel();
-  for (const r of rows) {
-    if (!matchesSrcFilter(filter, r.src)) continue;
-    for (const s of FUNNEL_STEPS) out[s.key] += r[s.key];
-  }
+  for (const r of rows) if (matchesSrcFilter(filter, r.src)) addInto(out, r);
   return out;
 }
 
 /** Share of persons / sign-ups / paid by acquisition bucket. */
 export function bucketShares(rows: SrcRow[]) {
   const by: Record<SrcBucket, FunnelCounts> = { telegram: emptyFunnel(), other: emptyFunnel(), direct: emptyFunnel() };
-  for (const r of rows) {
-    const b = by[srcBucket(r.src)];
-    for (const s of FUNNEL_STEPS) b[s.key] += r[s.key];
-  }
+  for (const r of rows) addInto(by[srcBucket(r.src)], r);
   return by;
+}
+
+/** Revenue per visitor / per paying user, rounded to cents (0 when nothing to divide). */
+export const perHead = (amount: number, n: number) => (n > 0 ? Math.round((amount / n) * 100) / 100 : 0);
+
+/** The optimizer's JSON row for one src tag. */
+export function summaryRow(r: SrcRow) {
+  return {
+    src: r.src,
+    visitors: r.visitors,
+    signups: r.signup,
+    verified: r.verified,
+    checkouts: r.checkout,
+    trials: r.trials,
+    purchasers: r.paid,
+    purchases: r.purchases,
+    revenueUsd: Math.round((Number(r.revenue) || 0) * 100) / 100,
+    signupRate: pct(r.signup, r.visitors),
+    purchaseRate: pct(r.paid, r.visitors),
+    revenuePerVisitorUsd: perHead(Number(r.revenue) || 0, r.visitors),
+  };
 }
 
 export const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : 0);
@@ -117,6 +143,13 @@ function srcWhere(filter: string) {
   return Prisma.sql`per.src = ${filter}`;
 }
 
+// USD of a purchase event: `usd` (since the tracking follow-up), else the
+// older `amount` (also USD). Only JSON numbers are read.
+const USD = Prisma.sql`(CASE
+  WHEN jsonb_typeof(ev.props->'usd') = 'number' THEN (ev.props->>'usd')::numeric
+  WHEN jsonb_typeof(ev.props->'amount') = 'number' THEN (ev.props->>'amount')::numeric
+  ELSE 0 END)`;
+
 const STEP_SQL = Prisma.sql`
   count(DISTINCT ev.person)::int AS visitors,
   count(DISTINCT ev.person) FILTER (WHERE ev.name = 'page_view' AND ev.path = '/')::int AS landing,
@@ -125,7 +158,10 @@ const STEP_SQL = Prisma.sql`
   count(DISTINCT ev.person) FILTER (WHERE ev.name = 'email_verified')::int AS verified,
   count(DISTINCT ev.person) FILTER (WHERE ev.name = 'checkout_opened' OR (ev.name = 'page_view' AND ev.path = '/checkout'))::int AS checkout,
   count(DISTINCT ev.person) FILTER (WHERE ev.name = 'payment_placed')::int AS placed,
-  count(DISTINCT ev.person) FILTER (WHERE ev.name = 'payment_confirmed' AND COALESCE(ev.props->>'kind', '') <> 'deposit')::int AS paid`;
+  count(DISTINCT ev.person) FILTER (WHERE ev.name = 'payment_confirmed' AND COALESCE(ev.props->>'kind', '') <> 'deposit')::int AS paid,
+  count(DISTINCT ev.person) FILTER (WHERE ev.name = 'trial_started')::int AS trials,
+  count(*) FILTER (WHERE ev.name = 'payment_confirmed' AND COALESCE(ev.props->>'kind', '') <> 'deposit')::int AS purchases,
+  COALESCE(sum(${USD}) FILTER (WHERE ev.name = 'payment_confirmed' AND COALESCE(ev.props->>'kind', '') <> 'deposit'), 0)::float AS revenue`;
 
 /** Funnel counts per acquisition tag (all tags; filter/sum in JS). */
 export async function funnelBySrc(r: AnalyticsRange): Promise<SrcRow[]> {
@@ -208,6 +244,90 @@ export async function recentPeople(r: AnalyticsRange, filter: string, limit = 50
     FROM ev JOIN per USING (person)
     WHERE ${srcWhere(filter)}
     GROUP BY ev.person, per.src ORDER BY "lastAt" DESC LIMIT ${limit}`;
+}
+
+// ── Sections + clicks ───────────────────────────────────────────────────────
+// Per person: when they first signed up / paid in range — "converted after"
+// means after they first saw the section / made the click.
+const CONV_CTE = Prisma.sql`
+    conv AS (
+      SELECT person,
+        min("createdAt") FILTER (WHERE name = 'register_submitted') AS su_at,
+        min("createdAt") FILTER (WHERE name = 'payment_confirmed' AND COALESCE(props->>'kind', '') <> 'deposit') AS paid_at
+      FROM ev GROUP BY person
+    )`;
+
+export type SectionRow = { section: string; views: number; people: number; avgSec: number | null; clicks: number; signedAfter: number; paidAfter: number };
+
+/** Each section: views, people, average seconds in view per view, clicks inside, and who converted after seeing it. */
+export async function sectionStats(r: AnalyticsRange, filter: string, limit = 40): Promise<SectionRow[]> {
+  return prisma.$queryRaw<SectionRow[]>`
+    WITH ${evCte(r)}, ${CONV_CTE},
+    sv AS (
+      SELECT ev.person, ev.props->>'section' AS section, min(ev."createdAt") AS first_at, count(*) AS n
+      FROM ev JOIN per USING (person)
+      WHERE ev.name = 'section_view' AND ev.props->>'section' IS NOT NULL AND ${srcWhere(filter)}
+      GROUP BY 1, 2
+    ),
+    st AS (
+      SELECT ev.props->>'section' AS section,
+        sum(CASE WHEN jsonb_typeof(ev.props->'seconds') = 'number' THEN (ev.props->>'seconds')::float ELSE 0 END) AS secs
+      FROM ev JOIN per USING (person)
+      WHERE ev.name = 'section_time' AND ${srcWhere(filter)}
+      GROUP BY 1
+    ),
+    ck AS (
+      SELECT ev.props->>'section' AS section, count(*) AS clicks
+      FROM ev JOIN per USING (person)
+      WHERE ev.name IN ('click', 'cta_click') AND ${srcWhere(filter)}
+      GROUP BY 1
+    )
+    SELECT sv.section,
+      sum(sv.n)::int AS views,
+      count(*)::int AS people,
+      (max(st.secs) / NULLIF(sum(sv.n), 0))::float AS "avgSec",
+      COALESCE(max(ck.clicks), 0)::int AS clicks,
+      count(*) FILTER (WHERE conv.su_at >= sv.first_at)::int AS "signedAfter",
+      count(*) FILTER (WHERE conv.paid_at >= sv.first_at)::int AS "paidAfter"
+    FROM sv LEFT JOIN conv USING (person) LEFT JOIN st USING (section) LEFT JOIN ck USING (section)
+    GROUP BY sv.section ORDER BY people DESC LIMIT ${limit}`;
+}
+
+export type ClickRow = { label: string; href: string; section: string; clicks: number; people: number; signedAfter: number; paidAfter: number };
+
+/** Top clicked elements (label + href + section), with click → sign-up → paid. */
+export async function clickStats(r: AnalyticsRange, filter: string, limit = 40): Promise<ClickRow[]> {
+  return prisma.$queryRaw<ClickRow[]>`
+    WITH ${evCte(r)}, ${CONV_CTE},
+    ck AS (
+      SELECT ev.person,
+        COALESCE(ev.props->>'label', '') AS label,
+        COALESCE(ev.props->>'href', '') AS href,
+        COALESCE(ev.props->>'section', ev.props->>'where', '') AS section,
+        min(ev."createdAt") AS first_at, count(*) AS n
+      FROM ev JOIN per USING (person)
+      WHERE ev.name IN ('click', 'cta_click') AND ${srcWhere(filter)}
+      GROUP BY 1, 2, 3, 4
+    )
+    SELECT label, href, section,
+      sum(n)::int AS clicks,
+      count(*)::int AS people,
+      count(*) FILTER (WHERE conv.su_at >= ck.first_at)::int AS "signedAfter",
+      count(*) FILTER (WHERE conv.paid_at >= ck.first_at)::int AS "paidAfter"
+    FROM ck LEFT JOIN conv USING (person)
+    GROUP BY 1, 2, 3 ORDER BY clicks DESC LIMIT ${limit}`;
+}
+
+export type ScrollRow = { depth: number; people: number };
+
+/** People who reached each scroll mark on the landing page. */
+export async function landingScroll(r: AnalyticsRange, filter: string): Promise<ScrollRow[]> {
+  return prisma.$queryRaw<ScrollRow[]>`
+    WITH ${evCte(r)}
+    SELECT (ev.props->>'depth')::int AS depth, count(DISTINCT ev.person)::int AS people
+    FROM ev JOIN per USING (person)
+    WHERE ev.name = 'scroll_depth' AND ev.path = '/' AND jsonb_typeof(ev.props->'depth') = 'number' AND ${srcWhere(filter)}
+    GROUP BY 1 ORDER BY 1`;
 }
 
 // ── Timeline ────────────────────────────────────────────────────────────────

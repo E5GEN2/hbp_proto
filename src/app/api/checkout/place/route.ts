@@ -459,7 +459,7 @@ export async function POST(req: Request) {
 
   // Analytics funnel (never throws). Instant methods are paid right here;
   // crypto is confirmed later by settle-payment.
-  const trackProps = { kind: 'order', method: paymentMethod, amount: total, qty, duration: plan.durationDays, plan: plan.id, trial: promo };
+  const trackProps = { kind: 'order', method: paymentMethod, amount: total, usd: total, qty, duration: plan.durationDays, plan: plan.id, trial: promo };
   await trackServerEvent('payment_placed', { userId, path: '/checkout', props: trackProps });
   if (promo) await trackServerEvent('trial_started', { userId, path: '/checkout', props: trackProps });
   if (isInstant) await trackServerEvent('payment_confirmed', { userId, path: '/checkout', props: { ...trackProps, via: paymentMethod } });
@@ -774,7 +774,7 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
     throw e;
   }
 
-  const trackProps = { kind: 'renewal', method: paymentMethod, amount: total, renewal: true };
+  const trackProps = { kind: 'renewal', method: paymentMethod, amount: total, usd: total, qty: order.qty, duration: order.plan.durationDays, plan: order.planId, renewal: true };
   await trackServerEvent('payment_placed', { userId, path: '/checkout', props: trackProps });
   if (isInstant) await trackServerEvent('payment_confirmed', { userId, path: '/checkout', props: { ...trackProps, via: paymentMethod } });
 

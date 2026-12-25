@@ -166,6 +166,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
               ip: p.ip, port: p.port, username: p.username, password: p.password,
               modem: p.modem, trafficUsedMB: p.trafficUsedMB, uptime: p.uptime, status: p.status,
               registeredAt: p.registeredAt,
+              resetPending: p.upstreamResetPending, resetFailed: p.upstreamResetPending && !!p.upstreamResetError,
               histReleasedAt: hist?.releasedAt ?? null,
               histReason: hist ? (hist.reason ?? 'RELEASED') : null,
             };

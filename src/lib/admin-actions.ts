@@ -11,6 +11,7 @@ import { listAssignCandidates } from './provisioning';
 import { prisma } from './prisma';
 import { settleAwaitingPayment } from './settle-payment';
 import { stampPaidBaseline } from './np-reconcile';
+import { runUpstreamReset } from './upstream/reset';
 
 async function getAdminActor() {
   const session = await getServerSession(authOptions);
@@ -174,6 +175,22 @@ export const releaseProxyAction = guarded(async function releaseProxyAction(prox
   const r = await T.releaseProxy({ proxyId, actor });
   bust();
   return r;
+});
+
+export const confirmManualUpstreamResetAction = guarded(async function confirmManualUpstreamResetAction(proxyId: string) {
+  const actor = await getAdminActor();
+  const r = await T.confirmManualUpstreamReset({ proxyId, actor });
+  bust();
+  return r;
+});
+
+// Runs the provider reset of one proxy now instead of at the next sweep.
+export const retryUpstreamResetAction = guarded(async function retryUpstreamResetAction(proxyId: string) {
+  await getAdminActor();
+  const r = await runUpstreamReset(String(proxyId), { force: true });
+  bust();
+  if (!r.ok) throw new Error(r.message || 'Reset failed');
+  return { ok: true, done: r.done };
 });
 
 export const returnProxyToPoolAction = guarded(async function returnProxyToPoolAction(proxyId: string) {

@@ -241,6 +241,47 @@ export function ReturnToPoolButton({ proxyId }: { proxyId: string }) {
   );
 }
 
+// A released proxy whose password and rotation link are not changed yet at
+// the provider. Retry = run the provider reset now. Confirm = the admin did
+// it by hand and saved the new values on the proxy.
+export function UpstreamResetButtons({ proxyId, canRetry, toPool }: { proxyId: string; canRetry: boolean; toPool: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [pending, start] = useTransition();
+  const router = useRouter();
+  const toast = useToast();
+  return (
+    <>
+      {canRetry && (
+        <button className="btn" disabled={pending} onClick={() => start(async () => {
+          try {
+            const r = await A.retryUpstreamResetAction(proxyId);
+            toast(r.done ? 'Credentials changed at the provider' : 'Reset is already running', proxyId, r.done ? 'success' : 'info');
+          } catch (e) { toast('Reset failed', (e as Error).message, 'danger'); }
+          router.refresh();
+        })}>{pending ? 'Resetting…' : 'Retry reset now'}</button>
+      )}
+      <button className="btn" disabled={pending} onClick={() => setOpen(true)}>Confirm manual reset</button>
+      <ConfirmAction
+        open={open} onClose={() => setOpen(false)}
+        title="Confirm manual credential reset"
+        entityLabel={`Proxy · ${proxyId}`}
+        message="Confirm only after you changed the password and the rotation link at the provider and saved the new values here with Edit."
+        impact={[
+          'The waiting reset is closed; the system stops retrying',
+          toPool ? 'Proxy status → AVAILABLE: it can be sold again' : 'The proxy stays as it is; use Return to pool when it is ready',
+          'If the old password still works at the provider, the next client shares it with the previous one',
+        ]}
+        confirmLabel="I changed them — confirm"
+        onConfirm={async () => {
+          await A.confirmManualUpstreamResetAction(proxyId);
+          toast('Manual reset confirmed', proxyId, 'success');
+          router.refresh();
+        }}
+      />
+    </>
+  );
+}
+
 export function MarkHealthyButton({ proxyId }: { proxyId: string }) {
   const [open, setOpen] = useState(false);
   const router = useRouter();

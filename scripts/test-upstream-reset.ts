@@ -1,0 +1,128 @@
+// Standalone unit test for the credential-reset rules (lib/upstream/reset-rules.ts)
+// and the Xgodo driver against a stubbed fetch. Run: npx tsx scripts/test-upstream-reset.ts
+import {
+  xgodoRef, xgodoLinkId, xgodoRotateUrl, nextResetStep, RESET_STEPS, RESET_DONE,
+  releasedProxyData, resetDoneData, resetDue, resetState, RESET_FAST_ATTEMPTS, RESET_FAST_MS, RESET_SLOW_MS,
+} from '../src/lib/upstream/reset-rules';
+type R = Record<string, unknown>;
+import * as X from '../src/lib/upstream/xgodo';
+import { proxyBulkEligible } from '../src/lib/proxy-bulk';
+
+let pass = 0, fail = 0;
+const eq = (name: string, got: unknown, want: unknown) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (ok) pass++; else { fail++; console.error(`FAIL ${name}\n  got:  ${JSON.stringify(got)}\n  want: ${JSON.stringify(want)}`); }
+};
+
+const LINK = 'a'.repeat(24);
+// ── which proxies the API can reset ────────────────────────────────────────
+eq('link id from a rotation URL', xgodoLinkId(`https://xgodo.com/ip-rotate/${LINK}`), LINK);
+eq('trailing slash is fine', xgodoLinkId(`https://xgodo.com/ip-rotate/${LINK}/`), LINK);
+eq('http is refused', xgodoLinkId(`http://xgodo.com/ip-rotate/${LINK}`), null);
+eq('another host is refused', xgodoLinkId(`https://xgodo.com.evil.io/ip-rotate/${LINK}`), null);
+eq('another path is refused', xgodoLinkId(`https://xgodo.com/x/ip-rotate/${LINK}`), null);
+eq('a short id is refused', xgodoLinkId('https://xgodo.com/ip-rotate/abc'), null);
+eq('not a URL', xgodoLinkId('rotate me'), null);
+eq('no URL', xgodoLinkId(null), null);
+eq('url round trip', xgodoLinkId(xgodoRotateUrl(LINK)), LINK);
+eq('Xgodo proxy with a link', xgodoRef({ username: 'abcd12345678', rotationUrl: `https://xgodo.com/ip-rotate/${LINK}` }), { connectionId: 'abcd12345678', linkId: LINK });
+eq('Xgodo proxy without a link', xgodoRef({ username: 'abcd12345678', rotationUrl: null }), { connectionId: 'abcd12345678', linkId: null });
+eq('another login shape → manual', xgodoRef({ username: 'user_1', rotationUrl: null }), null);
+eq('Xgodo login with a foreign link → manual', xgodoRef({ username: 'abcd12345678', rotationUrl: 'https://iproxy.online/api-rt/changeip/x/y' }), null);
+
+// ── step order ─────────────────────────────────────────────────────────────
+eq('steps in order', [0, 1, 2, 3].map(nextResetStep), ['password', 'link', 'detach', 'attach']);
+eq('nothing after the last', [nextResetStep(RESET_DONE), nextResetStep(9), nextResetStep(-1)], [null, null, null]);
+eq('the password changes before the sessions are cut', RESET_STEPS.indexOf('password') < RESET_STEPS.indexOf('detach'), true);
+eq('attach is last', RESET_STEPS[RESET_STEPS.length - 1], 'attach');
+
+// ── what a release writes ──────────────────────────────────────────────────
+const now = new Date('2026-12-26T10:00:00Z');
+const off = releasedProxyData(now, false, true)!;
+eq('switch off: back to the pool at once, as before', [off.status, off.health, off.currentOrderId, 'upstreamResetPending' in off], ['AVAILABLE', 'HEALTHY', null, false]);
+eq('switch off, not a pool path: caller keeps its own write', releasedProxyData(now, false, false), null);
+const on = releasedProxyData(now, true, true)!;
+eq('switch on: parked, never AVAILABLE', [on.status, (on as R).upstreamResetPending, (on as R).upstreamResetReturn, (on as R).upstreamResetStep], ['RELEASED', true, true, 0]);
+eq('switch on: no reset markers before the reset happened', ['securityResetAt', 'passwordRotatedAt', 'ipRotatedAt'].some(k => k in on), false);
+eq('switch on, admin path: stays released after', (releasedProxyData(now, true, false) as R).upstreamResetReturn, false);
+eq('a new release restarts the step count and clears the old error', [(on as R).upstreamResetAttempts, (on as R).upstreamResetError, (on as R).upstreamResetClaimedAt], [0, null, null]);
+const doneToPool = resetDoneData(now, true), doneStay = resetDoneData(now, false);
+eq('done → pool', [(doneToPool as R).status, doneToPool.upstreamResetPending, doneToPool.securityResetAt], ['AVAILABLE', false, now]);
+eq('done → stays', ['status' in doneStay, doneStay.upstreamResetPending], [false, false]);
+
+// ── retry pace ─────────────────────────────────────────────────────────────
+const t = now.getTime();
+eq('never tried → due', resetDue({ upstreamResetAttempts: 0, upstreamResetClaimedAt: null }, t), true);
+eq('tried a moment ago → not due (also the in-flight lock)', resetDue({ upstreamResetAttempts: 1, upstreamResetClaimedAt: new Date(t - 30_000) }, t), false);
+eq('fast phase: due on the next 5-minute run', resetDue({ upstreamResetAttempts: 3, upstreamResetClaimedAt: new Date(t - 5 * 60_000) }, t), true);
+eq('fast phase boundary', resetDue({ upstreamResetAttempts: 3, upstreamResetClaimedAt: new Date(t - RESET_FAST_MS + 1) }, t), false);
+eq('slow phase: not due after 5 minutes', resetDue({ upstreamResetAttempts: RESET_FAST_ATTEMPTS, upstreamResetClaimedAt: new Date(t - 5 * 60_000) }, t), false);
+eq('slow phase: due after an hour', resetDue({ upstreamResetAttempts: RESET_FAST_ATTEMPTS, upstreamResetClaimedAt: new Date(t - RESET_SLOW_MS) }, t), true);
+
+// ── admin state + bulk ─────────────────────────────────────────────────────
+eq('state none', resetState({ upstreamResetPending: false, upstreamResetError: 'old' }), 'none');
+eq('state pending', resetState({ upstreamResetPending: true, upstreamResetError: null }), 'pending');
+eq('state failed', resetState({ upstreamResetPending: true, upstreamResetError: 'x' }), 'failed');
+eq('bulk return to pool: refused while the reset waits', proxyBulkEligible('returnToPool', { id: 'P', status: 'RELEASED', currentOrderId: null, resetPending: true }), false);
+eq('bulk return to pool: allowed otherwise', proxyBulkEligible('returnToPool', { id: 'P', status: 'RELEASED', currentOrderId: null }), true);
+
+// ── driver against a stubbed fetch ─────────────────────────────────────────
+(async () => {
+  const calls: { url: string; auth: string | null; body: unknown }[] = [];
+  let answer: (path: string) => { status: number; json?: unknown; throwIt?: boolean } = () => ({ status: 200, json: { success: true } });
+  (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init: { headers: Record<string, string>; body: string }) => {
+    const path = new URL(url).pathname;
+    calls.push({ url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body) });
+    const a = answer(path);
+    if (a.throwIt) throw Object.assign(new Error('boom'), { name: 'TimeoutError' });
+    return { ok: a.status >= 200 && a.status < 300, status: a.status, json: async () => { if (a.json === undefined) throw new Error('no json'); return a.json; } };
+  };
+  const rejects = async (fn: () => Promise<unknown>) => { try { await fn(); return null; } catch (e) { return e as X.XgodoError; } };
+
+  delete process.env.XGODO_API_TOKEN;
+  eq('no token → not configured', X.xgodoConfigured(), false);
+  const e0 = await rejects(() => X.rotatePassword('abcd12345678'));
+  eq('no token → no HTTP call at all', [calls.length, e0?.retryable], [0, true]);
+
+  process.env.XGODO_API_TOKEN = 'tok-test';
+  answer = () => ({ status: 200, json: { success: true, password: 'NEWPASS12345' } });
+  eq('password rotate returns the new password', await X.rotatePassword('abcd12345678'), 'NEWPASS12345');
+  eq('call shape', [calls[0].url, calls[0].auth, calls[0].body], ['https://xgodo.com/api/v2/devices/connections/password/rotate', 'Bearer tok-test', { connection_id: 'abcd12345678' }]);
+
+  answer = () => ({ status: 200, json: { success: true } });
+  eq('password rotate without a password is an error, not a silent success', (await rejects(() => X.rotatePassword('abcd12345678')))?.retryable, false);
+
+  answer = () => ({ status: 200, json: { success: true, link: { id: 'b'.repeat(24), url: `https://xgodo.com/ip-rotate/${'b'.repeat(24)}` } } });
+  eq('link rotate', await X.rotateLink(LINK), { id: 'b'.repeat(24), url: `https://xgodo.com/ip-rotate/${'b'.repeat(24)}` });
+
+  answer = () => ({ status: 404, json: { success: false, message: 'Link not found' } });
+  const e404 = await rejects(() => X.rotateLink(LINK));
+  eq('404 is final and keeps the provider text', [e404?.status, e404?.retryable, /Link not found/.test(e404?.message ?? '')], [404, false, true]);
+  answer = () => ({ status: 502, json: { success: false, message: 'Gost orchestrator unreachable' } });
+  eq('502 can be retried', (await rejects(() => X.detachConnection('abcd12345678')))?.retryable, true);
+  answer = () => ({ status: 429, json: { message: 'slow down' } });
+  eq('429 can be retried', (await rejects(() => X.attachConnection('abcd12345678', 'dev-1')))?.retryable, true);
+  answer = () => ({ status: 200, json: { success: false, message: 'nope' } });
+  eq('HTTP 200 with success:false is an error', (await rejects(() => X.detachConnection('abcd12345678'))) instanceof X.XgodoError, true);
+  answer = () => ({ status: 200, throwIt: true });
+  const eNet = await rejects(() => X.listWhitelist('abcd12345678'));
+  eq('no answer → retryable, no secret in the text', [eNet?.retryable, /tok-test/.test(eNet?.message ?? '')], [true, false]);
+
+  answer = () => ({ status: 200, json: { success: true, connections: [{ connectionId: 'abcd12345678', password: 'SECRET', deviceId: 'dev-1', authMode: 'password', whitelistCount: 2 }] } });
+  const conns = await X.listConnections();
+  eq('list keeps ids, drops the password', [conns[0].connectionId, conns[0].deviceId, 'password' in conns[0]], ['abcd12345678', 'dev-1', false]);
+  answer = () => ({ status: 200, json: { success: true, ips: ['203.0.113.5', '10.0.0.0/8', 7] } });
+  eq('whitelist list keeps strings only', await X.listWhitelist('abcd12345678'), ['203.0.113.5', '10.0.0.0/8']);
+
+  // production never follows a base override
+  process.env.XGODO_API_BASE = 'http://127.0.0.1:9/api/v2';
+  const env = process.env as Record<string, string | undefined>;
+  const prev = env.NODE_ENV; env.NODE_ENV = 'production';
+  calls.length = 0; answer = () => ({ status: 200, json: { success: true } });
+  await X.detachConnection('abcd12345678');
+  eq('production ignores XGODO_API_BASE', calls[0].url.startsWith('https://xgodo.com/api/v2/'), true);
+  env.NODE_ENV = prev; delete process.env.XGODO_API_BASE;
+
+  console.log(`upstream-reset: ${pass} passed, ${fail} failed`);
+  if (fail) process.exit(1);
+})();

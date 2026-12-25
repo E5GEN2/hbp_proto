@@ -502,6 +502,19 @@ model Proxy {
   ipRotatedAt       DateTime?
   updatedAt         DateTime     @updatedAt
 
+  // Credential reset at the upstream provider after a rental ends
+  // (src/lib/upstream/reset.ts). While pending the proxy is RELEASED, so no
+  // picker can sell it. `Return` = go back to AVAILABLE when the reset is done.
+  // `Step` = provider calls already completed (see RESET_STEPS).
+  upstreamResetPending   Boolean   @default(false)
+  upstreamResetReturn    Boolean   @default(false)
+  upstreamResetStep      Int       @default(0)
+  upstreamResetAttempts  Int       @default(0)
+  upstreamResetSince     DateTime?
+  upstreamResetClaimedAt DateTime?
+  upstreamResetError     String?
+  upstreamDeviceId       String?   // provider device id, learned on the first reset
+
   assignments       Assignment[]
   whitelist         ProxyWhitelist[]
 

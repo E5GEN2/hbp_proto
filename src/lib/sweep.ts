@@ -15,6 +15,9 @@ import { applyCustomExpiry } from './new-order-policy';
 import { orderBucket } from './order-signals';
 import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
 import { heldPastGrace } from './renewal-charge';
+import { releaseProxyRow } from './upstream/release';
+import { releasedProxyData } from './upstream/reset-rules';
+import { runUpstreamResets } from './upstream/reset';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
 import { maskEmail } from './auth-audit';
@@ -89,6 +92,7 @@ export type SweepResult = {
   reconciled: number;
   dutiesCleared: number;
   purgedAccounts: number;
+  upstreamResets: number;
   // Steps / rows that threw in this run (LC-05). They were skipped, the rest
   // of the run completed; the next run retries them.
   errors: number;
@@ -116,7 +120,7 @@ let lastErrorAlert: { signature: string; at: number } | null = null;
 
 export async function runSweep(): Promise<SweepResult> {
   const ranAt = new Date().toISOString();
-  if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, purgedAccounts: 0, errors: 0, skipped: true };
+  if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, purgedAccounts: 0, upstreamResets: 0, errors: 0, skipped: true };
   running = true;
   const telegramOutbox: { chatId: string | null; text: string }[] = [];
   const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
@@ -133,7 +137,7 @@ export async function runSweep(): Promise<SweepResult> {
   try {
     const now = Date.now();
     let expired = 0, released = 0, reminders = 0, bucketUpdates = 0, timedOutPayments = 0, cancelledOrders = 0;
-    let autoRenewed = 0, autoRenewFailed = 0, backfilled = 0, reconciled = 0, dutiesCleared = 0, purgedAccounts = 0;
+    let autoRenewed = 0, autoRenewFailed = 0, backfilled = 0, reconciled = 0, dutiesCleared = 0, purgedAccounts = 0, upstreamResets = 0;
 
     // Per-tier grace hours, read once per sweep (client override applied
     // per-order below). Grace is a client attribute now (lib/grace.ts).
@@ -383,10 +387,7 @@ export async function runSweep(): Promise<SweepResult> {
             });
             if (r.count === 0) continue;
             n++;
-            await tx.proxy.update({
-              where: { id: a.proxyId },
-              data: { status: 'AVAILABLE', health: 'HEALTHY', currentOrderId: null, securityResetAt: releasedAt, passwordRotatedAt: releasedAt, ipRotatedAt: releasedAt },
-            });
+            await releaseProxyRow(tx, a.proxyId, releasedAt, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(releasedAt, false, true)! });
           }
         });
         if (n === 0) return; // all closed concurrently — nothing happened here
@@ -819,8 +820,21 @@ export async function runSweep(): Promise<SweepResult> {
       }
     });
 
+    // ── 7. Credential reset of released proxies at the provider ─────────────
+    //   A released proxy waits as RELEASED (no picker sells it) until its
+    //   password and rotation link were changed at Xgodo and its sessions cut
+    //   (lib/upstream/reset.ts). External HTTP, outside every transaction; a
+    //   provider outage only leaves the proxies waiting and is reported here.
+    //   Runs whether or not the switch is on: the switch gates NEW releases,
+    //   resets already pending must still finish.
+    await guard('7 upstream reset', null, async () => {
+      const r = await runUpstreamResets();
+      upstreamResets = r.done;
+      for (const f of r.failed) errors.push({ step: '7 upstream reset', id: f.proxyId, message: f.message ?? 'reset failed' });
+    });
+
     return {
-      ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts,
+      ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts, upstreamResets,
       errors: errors.length, ...(errors.length ? { errorDetail: errors.slice(0, 20) } : {}),
     };
   } catch (err) {

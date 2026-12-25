@@ -32,11 +32,12 @@ export function proxyPageSize(raw: string | undefined): number {
 /** Typed by the admin to confirm a bulk delete. */
 export const PROXY_BULK_DELETE_PHRASE = 'DELETE';
 
-export type ProxyBulkRow = { id: string; status: string; currentOrderId: string | null };
+export type ProxyBulkRow = { id: string; status: string; currentOrderId: string | null; resetPending?: boolean };
 
 export function proxyBulkEligible(kind: ProxyBulkKind, p: ProxyBulkRow): boolean {
   switch (kind) {
-    case 'returnToPool': return p.status === 'RELEASED';
+    // Not while the credential reset at the provider still waits.
+    case 'returnToPool': return p.status === 'RELEASED' && !p.resetPending;
     case 'markHealthy': return p.status === 'FAULTY';
     case 'maintenanceOn': return p.status === 'AVAILABLE' || p.status === 'ASSIGNED';
     case 'maintenanceOff': return p.status === 'MAINTENANCE';

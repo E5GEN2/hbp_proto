@@ -360,6 +360,7 @@ export async function runSweep(): Promise<SweepResult> {
         // — never re-stamp its reason, never re-pool a proxy the admin left
         // RELEASED, and never announce a release that did not happen here.
         let n = 0;
+        let resetHeld = false;
         await prisma.$transaction(async tx => {
           // Order row FIRST (the lock every renewal path takes): a contiguous
           // renewal committed since the snapshot keeps the assignments OPEN
@@ -387,7 +388,7 @@ export async function runSweep(): Promise<SweepResult> {
             });
             if (r.count === 0) continue;
             n++;
-            await releaseProxyRow(tx, a.proxyId, releasedAt, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(releasedAt, false, true)! });
+            resetHeld = (await releaseProxyRow(tx, a.proxyId, releasedAt, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(releasedAt, false, true)! })).resetPending;
           }
         });
         if (n === 0) return; // all closed concurrently — nothing happened here
@@ -399,9 +400,10 @@ export async function runSweep(): Promise<SweepResult> {
           `Order ${o.id}: the grace period ended and its proxies were released. Renew to get fresh proxies.`,
           'INFO', `/orders/${o.id}`);
         await log('ORDER.RELEASE', 'ORDER', o.id,
-          promo
-            ? `Trial ended · released ${n} ${n === 1 ? 'proxy' : 'proxies'} at the end of the term · pool restored, credentials/IP rotation markers stamped`
-            : `Auto-released ${n} ${n === 1 ? 'proxy' : 'proxies'} after grace · pool restored, credentials/IP rotation markers stamped`);
+          (promo
+            ? `Trial ended · released ${n} ${n === 1 ? 'proxy' : 'proxies'} at the end of the term`
+            : `Auto-released ${n} ${n === 1 ? 'proxy' : 'proxies'} after grace`)
+          + (resetHeld ? ' · held out of the pool until the credential reset at the provider' : ' · pool restored, credentials/IP rotation markers stamped'));
       });
     }
     });
@@ -830,7 +832,12 @@ export async function runSweep(): Promise<SweepResult> {
     await guard('7 upstream reset', null, async () => {
       const r = await runUpstreamResets();
       upstreamResets = r.done;
-      for (const f of r.failed) errors.push({ step: '7 upstream reset', id: f.proxyId, message: f.message ?? 'reset failed' });
+      for (const f of r.failed) errors.push({ step: '7 upstream reset', id: f.proxyId, message: (f.final ? 'NOT retried, needs an admin — ' : '') + (f.message ?? 'reset failed') });
+      if (r.blocked) errors.push({ step: '7 upstream reset', id: null, message: r.blocked });
+      // Repeated on every run (the alert throttle makes that one message an
+      // hour) for as long as proxies are out of sale and wait for a person.
+      if (r.manual.length) errors.push({ step: '7 upstream reset · waits for an admin', id: null,
+        message: `${r.manual.length} ${r.manual.length === 1 ? 'proxy is' : 'proxies are'} out of sale until an admin finishes the credential reset (not retried by the system): ${r.manual.slice(0, 10).join(', ')}${r.manual.length > 10 ? '…' : ''}. Admin → Proxies → Reset queue.` });
     });
 
     return {

@@ -4,80 +4,130 @@
 // succeeds. A provider failure can therefore never block or undo a release.
 import { prisma } from '../prisma';
 import {
-  xgodoRef, xgodoRotateUrl, nextResetStep, resetDoneData, resetDue, RESET_COPY,
+  xgodoRef, xgodoRotateUrl, nextResetStep, resetDoneData, resetDue, resetLeased, resetQueueWhere,
+  RESET_COPY, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS, DETACH_STEP,
 } from './reset-rules';
 import * as X from './xgodo';
 
-export type ResetOutcome = { proxyId: string; ok: boolean; done: boolean; message?: string };
+/** state: done = reset finished · failed = this attempt failed · none = no
+ *  reset is waiting · running = another run owns the proxy · skipped = not due.
+ *  final = the system stops retrying (an admin must act).
+ *  outage = the provider did not answer / 5xx / 429 / bad token: the next
+ *  proxies of the same batch would fail the same way. */
+export type ResetOutcome = {
+  proxyId: string; ok: boolean; done: boolean;
+  state: 'done' | 'failed' | 'none' | 'running' | 'skipped';
+  message?: string; final?: boolean; outage?: boolean;
+};
 
 const FIELDS = {
   id: true, username: true, rotationUrl: true, status: true, health: true,
-  upstreamResetPending: true, upstreamResetReturn: true, upstreamResetStep: true,
-  upstreamResetAttempts: true, upstreamResetClaimedAt: true, upstreamDeviceId: true,
+  upstreamResetPending: true, upstreamResetReturn: true, upstreamResetStep: true, upstreamResetManual: true,
+  upstreamResetAttempts: true, upstreamResetClaimedAt: true, upstreamResetError: true, upstreamDeviceId: true,
 } as const;
 
-async function fail(proxyId: string, message: string): Promise<ResetOutcome> {
-  await prisma.proxy.updateMany({ where: { id: proxyId, upstreamResetPending: true }, data: { upstreamResetError: message.slice(0, 400) } });
-  return { proxyId, ok: false, done: false, message };
+/** The run no longer owns the proxy (an admin closed the reset, a new release
+ *  restarted it). It must stop before the next provider call. */
+class LostClaim extends Error {}
+/** A refusal that a retry cannot change. */
+class FinalError extends Error {}
+
+function isOutage(e: X.XgodoError): boolean {
+  return e.status === 0 || e.status === 401 || e.status === 429 || e.status >= 500;
 }
 
-/** One attempt for one proxy. Never throws. */
-export async function runUpstreamReset(proxyId: string, opts: { force?: boolean } = {}): Promise<ResetOutcome> {
+/** One attempt for one proxy. Never throws.
+ *  `connections` = the provider's connection list when the caller already has
+ *  it (the sweep reads it once per run). */
+export async function runUpstreamReset(proxyId: string, opts: { force?: boolean; connections?: X.XgodoConnection[] } = {}): Promise<ResetOutcome> {
   const now = new Date();
+  const out = (state: ResetOutcome['state'], extra: Partial<ResetOutcome> = {}): ResetOutcome =>
+    ({ proxyId, ok: state !== 'failed', done: state === 'done', state, ...extra });
+  // Every write of this run carries the claim: it changes nothing once the
+  // run lost the proxy.
+  const mine = { id: proxyId, upstreamResetPending: true, upstreamResetClaimedAt: now };
+  let claimed = false;
+  const save = async (data: Parameters<typeof prisma.proxy.updateMany>[0]['data']) => {
+    const r = await prisma.proxy.updateMany({ where: mine, data });
+    if (r.count === 0) throw new LostClaim();
+  };
+  const fail = async (message: string, final: boolean, outage = false): Promise<ResetOutcome> => {
+    if (claimed) {
+      await prisma.proxy.updateMany({ where: mine, data: { upstreamResetError: message.slice(0, 400), ...(final ? { upstreamResetManual: true } : {}) } }).catch(() => undefined);
+    }
+    return out('failed', { message, final, outage });
+  };
+
   try {
     const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: FIELDS });
-    if (!p || !p.upstreamResetPending) return { proxyId, ok: true, done: true };
-    if (!opts.force && !resetDue(p, now.getTime())) return { proxyId, ok: true, done: false };
+    if (!p || !p.upstreamResetPending) return out('none');
+    // The lease holds for everybody, an admin's Retry included: two runs must
+    // never talk to the provider about the same proxy at the same time.
+    if (resetLeased(p, now.getTime())) return out('running');
+    if (!opts.force && (p.upstreamResetManual || !resetDue(p, now.getTime()))) return out('skipped');
 
-    // Claim the row (compare-and-set on what was just read): two runs — two
-    // replicas, or the sweep and an admin click — must not both call the
-    // provider for the same proxy.
     const claim = await prisma.proxy.updateMany({
       where: { id: proxyId, upstreamResetPending: true, upstreamResetStep: p.upstreamResetStep, upstreamResetClaimedAt: p.upstreamResetClaimedAt },
-      data: { upstreamResetClaimedAt: now, upstreamResetAttempts: { increment: 1 } },
+      data: { upstreamResetClaimedAt: now, upstreamResetAttempts: { increment: 1 }, upstreamResetManual: false, upstreamResetError: null },
     });
-    if (claim.count === 0) return { proxyId, ok: true, done: false };
+    if (claim.count === 0) return out('running');
+    claimed = true;
 
     const ref = xgodoRef(p);
-    if (!ref) return await fail(proxyId, RESET_COPY.notLinked);
-    if (!X.xgodoConfigured()) return await fail(proxyId, RESET_COPY.noToken);
+    if (!ref) return await fail(RESET_COPY.notLinked, true);
+    if (!X.xgodoConfigured()) return await fail(RESET_COPY.noToken, false, true);
+
+    const deadline = now.getTime() + RESET_RUN_BUDGET_MS;
+    const inTime = () => { if (Date.now() > deadline) throw new X.XgodoError('The reset run took too long and was stopped; it continues on the next run.', 0, true); };
 
     let step = p.upstreamResetStep;
     let deviceId = p.upstreamDeviceId;
+    let attached = true;
 
-    // Before anything changes: learn the device (needed to re-attach) and
-    // remove the previous client's allowed IPs at the provider. Both are safe
-    // to repeat.
-    if (step === 0) {
-      const conn = (await X.listConnections()).find(c => c.connectionId === ref.connectionId);
-      if (!conn) return await fail(proxyId, `Xgodo has no connection ${ref.connectionId} on this account.`);
-      if (!conn.deviceId) return await fail(proxyId, `Xgodo connection ${ref.connectionId} is not attached to a device.`);
-      if (conn.deviceId !== deviceId) {
+    // While the connection is still on its phone: learn the device (needed to
+    // put it back) and remove the previous client's allowed IPs at the
+    // provider. Both are safe to repeat.
+    if (step <= DETACH_STEP) {
+      inTime();
+      const conn = (opts.connections ?? await X.listConnections()).find(c => c.connectionId === ref.connectionId);
+      if (!conn) throw new FinalError(`Xgodo has no connection ${ref.connectionId} on this account.`);
+      if (conn.deviceId && conn.deviceId !== deviceId) {
         deviceId = conn.deviceId;
-        await prisma.proxy.update({ where: { id: proxyId }, data: { upstreamDeviceId: deviceId } });
+        await save({ upstreamDeviceId: deviceId });
       }
-      for (const ip of await X.listWhitelist(ref.connectionId)) await X.removeWhitelist(ref.connectionId, ip);
+      attached = !!conn.deviceId;
+      if (!deviceId) throw new FinalError(`Xgodo connection ${ref.connectionId} is not attached to a phone, and its phone is not known here. Attach it at Xgodo, then press Retry.`);
+      inTime();
+      for (const ip of await X.listWhitelist(ref.connectionId)) { inTime(); await X.removeWhitelist(ref.connectionId, ip); }
     }
 
     for (let s = nextResetStep(step); s; s = nextResetStep(step)) {
+      inTime();
       if (s === 'password') {
         const password = await X.rotatePassword(ref.connectionId);
-        await prisma.proxy.update({ where: { id: proxyId }, data: { password, passwordRotatedAt: new Date(), upstreamResetStep: step + 1 } });
+        await save({ password, passwordRotatedAt: new Date(), upstreamResetStep: step + 1 });
       } else if (s === 'link') {
         if (ref.linkId) {
-          const link = await X.rotateLink(ref.linkId);
-          await prisma.proxy.update({ where: { id: proxyId }, data: { rotationUrl: link.url || xgodoRotateUrl(link.id), ipRotatedAt: new Date(), upstreamResetStep: step + 1 } });
+          let link: { id: string; url: string };
+          try { link = await X.rotateLink(ref.linkId); }
+          catch (e) {
+            // The link id is replaced on every rotation. 404 = it was replaced
+            // and the answer never reached us; only a person can find the new one.
+            if (e instanceof X.XgodoError && e.status === 404) throw new FinalError(RESET_COPY.linkGone);
+            throw e;
+          }
+          await save({ rotationUrl: link.url || xgodoRotateUrl(link.id), ipRotatedAt: new Date(), upstreamResetStep: step + 1 });
         } else {
-          await prisma.proxy.update({ where: { id: proxyId }, data: { upstreamResetStep: step + 1 } });
+          await save({ upstreamResetStep: step + 1 });
         }
       } else if (s === 'detach') {
-        if (!deviceId) return await fail(proxyId, 'The provider device of this proxy is not known — re-attach is not possible. Reset by hand.');
-        await X.detachConnection(ref.connectionId);
-        await prisma.proxy.update({ where: { id: proxyId }, data: { upstreamResetStep: step + 1 } });
+        // Already off its phone (an earlier run cut it and could not save that): nothing to cut.
+        if (attached) await X.detachConnection(ref.connectionId);
+        await save({ upstreamResetStep: step + 1 });
       } else {
-        if (!deviceId) return await fail(proxyId, 'The provider device of this proxy is not known — attach the connection to its phone at Xgodo, then confirm the manual reset.');
+        if (!deviceId) throw new FinalError('The phone of this connection is not known here. Attach the connection to its phone at Xgodo, then confirm the manual reset.');
         await X.attachConnection(ref.connectionId, deviceId);
-        await prisma.proxy.update({ where: { id: proxyId }, data: { upstreamResetStep: step + 1 } });
+        await save({ upstreamResetStep: step + 1 });
       }
       step++;
     }
@@ -88,44 +138,78 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean 
     const fresh = await prisma.proxy.findUnique({ where: { id: proxyId }, select: { status: true, health: true, upstreamResetReturn: true } });
     const toPool = !!fresh && fresh.upstreamResetReturn && fresh.status === 'RELEASED' && fresh.health === 'HEALTHY';
     let closed = await prisma.proxy.updateMany({
-      where: { id: proxyId, upstreamResetPending: true, ...(toPool ? { status: 'RELEASED', health: 'HEALTHY' } : {}) },
+      where: { ...mine, ...(toPool ? { status: 'RELEASED', health: 'HEALTHY' } : {}) },
       data: resetDoneData(done, toPool),
     });
     let returned = toPool && closed.count === 1;
     if (closed.count === 0 && toPool) {
       // The proxy moved between the read and the write: close without the move.
-      closed = await prisma.proxy.updateMany({ where: { id: proxyId, upstreamResetPending: true }, data: resetDoneData(done, false) });
+      closed = await prisma.proxy.updateMany({ where: mine, data: resetDoneData(done, false) });
       returned = false;
     }
-    if (closed.count === 1) {
-      await prisma.log.create({ data: { actorId: null, action: 'PROXY.UPSTREAM_RESET', objectType: 'PROXY', objectId: proxyId,
-        detail: `Password and rotation link changed at Xgodo · sessions cut${returned ? ' · returned to pool' : ' · stays released'}` } });
-    }
-    return { proxyId, ok: true, done: true };
+    if (closed.count === 0) return out('running');
+    await prisma.log.create({ data: { actorId: null, action: 'PROXY.UPSTREAM_RESET', objectType: 'PROXY', objectId: proxyId,
+      detail: `Credential reset finished at Xgodo · new password · ${ref.linkId ? 'new rotation link' : 'no rotation link on this proxy'} · sessions cut${returned ? ' · returned to pool' : ' · stays released'}` } });
+    return out('done');
   } catch (e) {
-    const msg = e instanceof X.XgodoError ? e.message : `Reset failed: ${(e as Error)?.message || 'unknown error'}`;
-    try { return await fail(proxyId, msg); } catch { return { proxyId, ok: false, done: false, message: msg }; }
+    if (e instanceof LostClaim) return out('running');
+    try {
+      if (e instanceof FinalError) return await fail(e.message, true);
+      if (e instanceof X.XgodoError) return await fail(e.message, !e.retryable && e.status !== 401, isOutage(e));
+      return await fail(`Reset failed: ${(e as Error)?.message || 'unknown error'}`, false);
+    } catch { return out('failed', { message: 'Reset failed' }); }
   }
 }
 
+export type ResetBatch = {
+  done: number;
+  failed: ResetOutcome[];
+  /** Proxies the system cannot reset by itself; they wait for an admin. */
+  manual: string[];
+  /** One line when the whole step could not work (no token, provider down). */
+  blocked: string | null;
+};
+
 /** Sweep step: every pending reset that is due. One proxy at a time — the
  *  provider documents no rate limit, so the portal stays gentle. */
-export async function runUpstreamResets(limit = 25): Promise<{ done: number; failed: ResetOutcome[] }> {
-  const rows = await prisma.proxy.findMany({
-    where: { upstreamResetPending: true }, orderBy: { upstreamResetSince: 'asc' }, take: limit,
-    select: { id: true, username: true, rotationUrl: true, upstreamResetAttempts: true, upstreamResetClaimedAt: true },
-  });
-  const now = Date.now();
-  let done = 0; const failed: ResetOutcome[] = [];
-  for (const r of rows) {
-    if (!resetDue(r, now)) continue;
-    // A proxy the API cannot reset is reported once; a retry cannot change
-    // that. It waits for the admin (Confirm manual reset), or for an edit
-    // that gives it an Xgodo login and link.
-    if (r.upstreamResetAttempts > 0 && !xgodoRef(r)) continue;
-    const o = await runUpstreamReset(r.id);
-    if (o.ok && o.done) done++;
-    else if (!o.ok) failed.push(o);
+export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
+  const started = Date.now();
+  let done = 0; const failed: ResetOutcome[] = []; let blocked: string | null = null;
+  const sel = { id: true, username: true, rotationUrl: true } as const;
+  const order = [{ upstreamResetClaimedAt: { sort: 'asc', nulls: 'first' } }, { upstreamResetSince: 'asc' }] as const;
+
+  if (!X.xgodoConfigured()) {
+    // No token: nothing can be sent. Proxies the API could never reset are
+    // still told apart (they need an admin either way); the rest just wait.
+    const rows = await prisma.proxy.findMany({ where: resetQueueWhere(started), select: sel });
+    let waiting = 0;
+    for (const r of rows) {
+      if (xgodoRef(r)) { waiting++; continue; }
+      const o = await runUpstreamReset(r.id);
+      if (o.state === 'failed') failed.push(o);
+    }
+    if (waiting) blocked = `${RESET_COPY.noToken} ${waiting} ${waiting === 1 ? 'proxy waits' : 'proxies wait'}, out of sale.`;
+  } else {
+    const rows = await prisma.proxy.findMany({ where: resetQueueWhere(started), orderBy: [...order], take: limit, select: sel });
+    let connections: X.XgodoConnection[] | undefined;
+    if (rows.some(r => xgodoRef(r))) {
+      try { connections = await X.listConnections(); }
+      catch (e) { blocked = `Xgodo did not answer; ${rows.length} credential ${rows.length === 1 ? 'reset waits' : 'resets wait'}: ${e instanceof Error ? e.message : 'error'}`; }
+    }
+    if (!blocked) {
+      for (const [i, r] of rows.entries()) {
+        if (Date.now() - started > RESET_BATCH_BUDGET_MS) { blocked = `Time budget of the reset step used up; ${rows.length - i} more wait for the next run.`; break; }
+        const o = await runUpstreamReset(r.id, { connections });
+        if (o.state === 'done') done++;
+        else if (o.state === 'failed') {
+          failed.push(o);
+          // The provider is down or refuses the token: the next rows would
+          // only wait for the same time-out. Stop; the next run tries again.
+          if (o.outage) { if (i < rows.length - 1) { const left = rows.length - 1 - i; blocked = `Xgodo is not reachable; ${left} more credential ${left === 1 ? 'reset waits' : 'resets wait'} for the next run.`; } break; }
+        }
+      }
+    }
   }
-  return { done, failed };
+  const manual = (await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: true }, select: { id: true }, orderBy: { upstreamResetSince: 'asc' } })).map(r => r.id);
+  return { done, failed, manual, blocked };
 }

@@ -236,7 +236,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                     ? (() => { const r = HIST_REASON[p.histReason ?? 'RELEASED'] ?? { label: cap((p.histReason ?? 'RELEASED').replace(/_/g, ' ')), chip: 'released' }; return <span className={`chip ${r.chip} cell-tip chip-clip`} data-tip={r.label}>{r.label}</span>; })()
                     : <>
                         <span className={`chip ${p.status.toLowerCase()}`}>{cap(p.status)}</span>
-                        {p.resetPending && <span className={`chip ${p.resetFailed ? 'faulty' : 'muted'} cell-tip`} style={{ marginLeft: 6 }}
+                        {p.resetPending && <span className={`chip ${p.resetFailed ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
                           data-tip={p.resetFailed ? 'The credential reset at the provider failed. Open the proxy.' : 'Waits for the password and rotation link change at the provider.'}>
                           {p.resetFailed ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
                       </>}</td>

@@ -3,10 +3,13 @@
 import {
   xgodoRef, xgodoLinkId, xgodoRotateUrl, nextResetStep, RESET_STEPS, RESET_DONE,
   releasedProxyData, resetDoneData, resetDue, resetState, RESET_FAST_ATTEMPTS, RESET_FAST_MS, RESET_SLOW_MS,
+  resetLeased, resetQueueWhere, needsResetBeforePool, manualConfirmMode, DETACH_STEP,
+  RESET_LEASE_MS, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS,
 } from '../src/lib/upstream/reset-rules';
 type R = Record<string, unknown>;
 import * as X from '../src/lib/upstream/xgodo';
 import { proxyBulkEligible } from '../src/lib/proxy-bulk';
+import { passwordHash } from '../src/lib/upstream/release';
 
 let pass = 0, fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -58,6 +61,40 @@ eq('fast phase: due on the next 5-minute run', resetDue({ upstreamResetAttempts:
 eq('fast phase boundary', resetDue({ upstreamResetAttempts: 3, upstreamResetClaimedAt: new Date(t - RESET_FAST_MS + 1) }, t), false);
 eq('slow phase: not due after 5 minutes', resetDue({ upstreamResetAttempts: RESET_FAST_ATTEMPTS, upstreamResetClaimedAt: new Date(t - 5 * 60_000) }, t), false);
 eq('slow phase: due after an hour', resetDue({ upstreamResetAttempts: RESET_FAST_ATTEMPTS, upstreamResetClaimedAt: new Date(t - RESET_SLOW_MS) }, t), true);
+
+// ── lease, time budgets, queue filter ──────────────────────────────────────
+eq('never claimed → no lease', resetLeased({ upstreamResetClaimedAt: null, upstreamResetError: null }, t), false);
+eq('claimed a minute ago, no result yet → leased (Retry and Confirm must wait)', resetLeased({ upstreamResetClaimedAt: new Date(t - 60_000), upstreamResetError: null }, t), true);
+eq('the run failed → it let go at once', resetLeased({ upstreamResetClaimedAt: new Date(t - 60_000), upstreamResetError: 'HTTP 502' }, t), false);
+eq('a run that died without a word → lease runs out', resetLeased({ upstreamResetClaimedAt: new Date(t - RESET_LEASE_MS), upstreamResetError: null }, t), false);
+eq('one run ends inside its lease; the lease ends before the next retry; the step fits in a sweep', [RESET_RUN_BUDGET_MS < RESET_LEASE_MS, RESET_LEASE_MS < RESET_FAST_MS, RESET_BATCH_BUDGET_MS < 5 * 60_000], [true, true, true]);
+const qw = resetQueueWhere(t);
+eq('queue: only pending rows the system may retry', [qw.upstreamResetPending, qw.upstreamResetManual], [true, false]);
+eq('queue: never tried, or due at the fast pace, or due at the slow pace', [
+  qw.OR[0], qw.OR[1].upstreamResetAttempts, (qw.OR[1].upstreamResetClaimedAt as { lte: Date }).lte.getTime(),
+  qw.OR[2].upstreamResetAttempts, (qw.OR[2].upstreamResetClaimedAt as { lte: Date }).lte.getTime(),
+], [{ upstreamResetClaimedAt: null }, { lt: RESET_FAST_ATTEMPTS }, t - RESET_FAST_MS, { gte: RESET_FAST_ATTEMPTS }, t - RESET_SLOW_MS]);
+
+// ── return to pool of a proxy released before the reset existed ────────────
+const rel = new Date('2026-12-20T10:00:00Z');
+eq('never served a client → no reset needed', needsResetBeforePool(null, null), false);
+eq('served, never reset → reset first', needsResetBeforePool(rel, null), true);
+eq('marker stamped at the release itself (old behaviour) is not a reset', needsResetBeforePool(rel, rel), true);
+eq('reset before the last rental → reset first', needsResetBeforePool(rel, new Date(rel.getTime() - 1)), true);
+eq('reset after the last rental → may return', needsResetBeforePool(rel, new Date(rel.getTime() + 1)), false);
+
+// ── what Confirm manual reset does ─────────────────────────────────────────
+eq('detach is the third call', DETACH_STEP, 2);
+eq('not an Xgodo proxy / no token → the admin closes it', manualConfirmMode({ linked: false, step: 0, manual: true }), 'close');
+eq('Xgodo, nothing done yet → admin changed the password, system does the rest', manualConfirmMode({ linked: true, step: 0, manual: false }), 'handover');
+eq('Xgodo, password done, link failing → still the system', manualConfirmMode({ linked: true, step: 1, manual: false }), 'handover');
+eq('Xgodo, sessions being cut → nothing to confirm (a detached proxy must not be closed by hand)', [manualConfirmMode({ linked: true, step: 2, manual: false }), manualConfirmMode({ linked: true, step: 3, manual: false })], ['wait', 'wait']);
+eq('Xgodo, the system gave up → the admin closes it', [manualConfirmMode({ linked: true, step: 0, manual: true }), manualConfirmMode({ linked: true, step: 3, manual: true })], ['close', 'close']);
+
+// ── password fingerprint ───────────────────────────────────────────────────
+eq('same password → same fingerprint; another → another; never the password itself', [passwordHash('pw1') === passwordHash('pw1'), passwordHash('pw1') === passwordHash('pw2'), passwordHash('pw1').includes('pw1'), passwordHash('pw1').length], [true, false, false, 64]);
+eq('a release keeps the fingerprint; a finished reset drops it', [(releasedProxyData(now, true, true, 'abc') as R).upstreamResetPwHash, (releasedProxyData(now, true, true, 'abc') as R).upstreamResetManual, (resetDoneData(now, true) as R).upstreamResetPwHash, (resetDoneData(now, true) as R).upstreamResetManual], ['abc', false, null, false]);
+eq('bulk delete: refused while the reset waits', [proxyBulkEligible('delete', { id: 'P', status: 'RELEASED', currentOrderId: null, resetPending: true }), proxyBulkEligible('delete', { id: 'P', status: 'RELEASED', currentOrderId: null })], [false, true]);
 
 // ── admin state + bulk ─────────────────────────────────────────────────────
 eq('state none', resetState({ upstreamResetPending: false, upstreamResetError: 'old' }), 'none');

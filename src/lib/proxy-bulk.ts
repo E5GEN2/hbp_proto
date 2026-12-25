@@ -44,7 +44,7 @@ export function proxyBulkEligible(kind: ProxyBulkKind, p: ProxyBulkRow): boolean
     case 'release': return p.status === 'ASSIGNED' || p.status === 'FAULTY';
     case 'markFaulty': return p.status !== 'FAULTY';
     // A proxy that serves an order cannot be deleted: Release or Replace first.
-    case 'delete': return !p.currentOrderId && p.status !== 'ASSIGNED' && p.status !== 'PROVISIONING';
+    case 'delete': return !p.currentOrderId && p.status !== 'ASSIGNED' && p.status !== 'PROVISIONING' && !p.resetPending;
   }
 }
 
@@ -54,7 +54,7 @@ export const PROXY_BULK_NEEDS_REASON: Record<ProxyBulkKind, boolean> = {
 };
 
 export const PROXY_BULK_DONE: Record<ProxyBulkKind, string> = {
-  returnToPool: 'Returned to pool', markHealthy: 'Marked healthy', maintenanceOn: 'Maintenance started',
+  returnToPool: 'Returned to pool or queued for the credential reset', markHealthy: 'Marked healthy', maintenanceOn: 'Maintenance started',
   maintenanceOff: 'Maintenance ended', release: 'Released', markFaulty: 'Marked faulty', delete: 'Deleted',
 };
 

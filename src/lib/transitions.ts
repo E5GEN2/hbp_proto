@@ -27,8 +27,9 @@ import { orderBucket } from './order-signals';
 import { findRenewalInFlight, blocksBalanceRenewal, lockOrderForRenewal, clearWayForBalanceRenewal } from './renewal-charge';
 import { renewalStale, RENEWAL_STALE_COPY } from './expiry';
 import { resolveDepositCredit } from './deposit-received';
-import { releaseProxyRow } from './upstream/release';
-import { releasedProxyData, resetDoneData, RESET_COPY } from './upstream/reset-rules';
+import { releaseProxyRow, upstreamResetOnInTx, passwordHash } from './upstream/release';
+import { releasedProxyData, resetDoneData, RESET_COPY, RESET_STEPS, xgodoRef, resetLeased, manualConfirmMode, needsResetBeforePool } from './upstream/reset-rules';
+import { xgodoConfigured } from './upstream/xgodo';
 import { endOrderNowGate, endOrderPlan, endOrderClientNotice, END_ORDER_NOW_STATUSES, END_ORDER_REASON_MAX } from './end-order';
 import bcrypt from 'bcryptjs';
 import type { Prisma, LogObjectType, NotificationKind, OrderException } from '@/generated/prisma/client';
@@ -871,6 +872,7 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
     // on releasedAt: a concurrent release (sweep 1b at grace end, a per-proxy
     // admin Release) is never double-stamped.
     let released = 0;
+    let resetHeld = false;
     for (const a of ord.assignments) {
       const r = await tx.assignment.updateMany({
         where: { id: a.id, releasedAt: null },
@@ -880,7 +882,7 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
       });
       if (r.count === 0) continue;
       released++;
-      await releaseProxyRow(tx, a.proxyId, now, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(now, false, true)! });
+      resetHeld = (await releaseProxyRow(tx, a.proxyId, now, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(now, false, true)! })).resetPending;
     }
     // Post-wait truth (review find): the guarded releases above may have waited
     // on a concurrent sweep 1b / per-proxy Release that closed every row first
@@ -930,7 +932,9 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
       + (plan.rotationDuty && released > 0 ? ' · ROTATE proxy password + IP-rotation link on the upstream manually (duty carried over from the suspension)' : ''));
     if (released > 0) {
       await log(tx, actor.id, 'ORDER.RELEASE', 'ORDER', orderId,
-        `Released ${released} ${released === 1 ? 'proxy' : 'proxies'} to pool · ended by admin · credentials/IP rotation markers stamped`);
+        resetHeld
+          ? `Released ${released} ${released === 1 ? 'proxy' : 'proxies'} · ended by admin · held out of the pool until the credential reset at the provider`
+          : `Released ${released} ${released === 1 ? 'proxy' : 'proxies'} to pool · ended by admin · credentials/IP rotation markers stamped`);
     }
     // One event, one name: the sweep records the same clear as
     // ORDER.EXCEPTION_CLEAR at grace end (step 1b′) — so does the admin end.
@@ -1659,37 +1663,83 @@ export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; a
     if (proxy.status !== 'RELEASED') throw new Error(`Only RELEASED proxies can return to pool (this one is ${proxy.status})`);
     if (proxy.upstreamResetPending) throw new Error(RESET_COPY.refuseReturn);
     const now = new Date();
+    const resetOn = await upstreamResetOnInTx(tx);
+    if (resetOn) {
+      // A proxy that left a client and was never reset since (released while
+      // the switch was off, or before this feature existed) must not go to
+      // the pool as it is: it is queued for the reset and returns after it.
+      const last = await tx.assignment.findFirst({ where: { proxyId, releasedAt: { not: null } }, orderBy: { releasedAt: 'desc' }, select: { releasedAt: true } });
+      if (needsResetBeforePool(last?.releasedAt ?? null, proxy.securityResetAt)) {
+        const r = await tx.proxy.updateMany({
+          where: { id: proxyId, status: 'RELEASED', upstreamResetPending: false },
+          data: { ...releasedProxyData(now, true, true, passwordHash(proxy.password))!, health: 'HEALTHY' },
+        });
+        if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
+        await log(tx, actor.id, 'PROXY.RETURN_TO_POOL', 'PROXY', proxyId, 'Return to pool asked · queued for the credential reset at the provider first · returns to the pool after it');
+        return { ok: true, resetQueued: true };
+      }
+    }
     // Returning to the pool asserts the proxy is serviceable again — reset
     // health too, or an OFFLINE marker left over from a prior faulty flag would
     // leave it AVAILABLE+OFFLINE (invisible to auto-fill, mislabelled faulty).
-    await tx.proxy.update({
-      where: { id: proxyId },
-      data: { status: 'AVAILABLE', health: 'HEALTHY', currentOrderId: null, securityResetAt: now, passwordRotatedAt: now, ipRotatedAt: now },
+    const r = await tx.proxy.updateMany({
+      where: { id: proxyId, status: 'RELEASED', upstreamResetPending: false },
+      // With the reset on, the markers say when the provider really changed
+      // the credentials — a return to the pool must not move them.
+      data: resetOn
+        ? { status: 'AVAILABLE', health: 'HEALTHY', currentOrderId: null }
+        : { status: 'AVAILABLE', health: 'HEALTHY', currentOrderId: null, securityResetAt: now, passwordRotatedAt: now, ipRotatedAt: now },
     });
-    await log(tx, actor.id, 'PROXY.RETURN_TO_POOL', 'PROXY', proxyId, 'Returned to pool · health reset · credentials/IP rotation markers stamped');
-    return { ok: true };
+    if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
+    await log(tx, actor.id, 'PROXY.RETURN_TO_POOL', 'PROXY', proxyId,
+      resetOn ? 'Returned to pool · health reset' : 'Returned to pool · health reset · credentials/IP rotation markers stamped');
+    return { ok: true, resetQueued: false };
   });
 }
 
-// The admin changed the password and the rotation link at the provider by
-// hand (a proxy the API cannot reset, or a reset that keeps failing) and saved
-// them on the proxy. Closes the pending reset; the proxy returns to the pool
-// if its release asked for that.
+// "Confirm manual reset" (see manualConfirmMode in lib/upstream/reset-rules):
+//  - close: the system cannot do this reset. The admin changed the password
+//    (and link) at the provider by hand and saved them here; their word closes
+//    the reset. Refused while the stored password is still the old one.
+//  - handover: an Xgodo proxy the system can still work on. The admin changed
+//    the password by hand; the system changes the link, cuts the sessions,
+//    puts the connection back on its phone and returns the proxy.
+//  - wait: nothing to confirm.
 export async function confirmManualUpstreamReset({ proxyId, actor }: { proxyId: string; actor: Actor }) {
   return prisma.$transaction(async tx => {
     const proxy = await tx.proxy.findUnique({ where: { id: proxyId } });
     if (!proxy) throw new Error('Proxy not found');
     if (!proxy.upstreamResetPending) throw new Error('This proxy has no credential reset waiting');
     const now = new Date();
-    const toPool = proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY';
-    const r = await tx.proxy.updateMany({
-      where: { id: proxyId, upstreamResetPending: true, status: proxy.status },
-      data: { ...resetDoneData(now, toPool), passwordRotatedAt: now, ipRotatedAt: now },
-    });
+    if (resetLeased(proxy, now.getTime())) throw new Error(RESET_COPY.running);
+    const linked = !!xgodoRef(proxy) && xgodoConfigured();
+    const mode = manualConfirmMode({ linked, step: proxy.upstreamResetStep, manual: proxy.upstreamResetManual });
+    if (mode === 'wait') throw new Error(RESET_COPY.waitForSystem);
+    // The password is the one thing the portal can check: it must differ from
+    // the one the previous client had. (A step the system already did counts.)
+    const passwordStep = RESET_STEPS.indexOf('password');
+    if (proxy.upstreamResetStep <= passwordStep && proxy.upstreamResetPwHash && passwordHash(proxy.password) === proxy.upstreamResetPwHash) {
+      throw new Error(RESET_COPY.samePassword);
+    }
+    const same = { id: proxyId, upstreamResetPending: true, status: proxy.status, upstreamResetStep: proxy.upstreamResetStep, upstreamResetClaimedAt: proxy.upstreamResetClaimedAt };
+    if (mode === 'handover') {
+      const r = await tx.proxy.updateMany({
+        where: same,
+        data: { upstreamResetStep: Math.max(proxy.upstreamResetStep, passwordStep + 1), upstreamResetAttempts: 0, upstreamResetClaimedAt: null, upstreamResetError: null, upstreamResetManual: false, passwordRotatedAt: now },
+      });
+      if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
+      await log(tx, actor.id, 'PROXY.UPSTREAM_RESET_CONFIRMED', 'PROXY', proxyId,
+        'Admin confirmed a manual password change · the system continues: rotation link, session cut, back on its phone');
+      return { ok: true, mode, toPool: false };
+    }
+    // An Xgodo proxy the system gave up on may be off its phone: it never
+    // returns to the pool by itself — the admin checks it, then returns it.
+    const toPool = !linked && proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY';
+    const r = await tx.proxy.updateMany({ where: same, data: { ...resetDoneData(now, toPool), passwordRotatedAt: now, ipRotatedAt: now } });
     if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
     await log(tx, actor.id, 'PROXY.UPSTREAM_RESET_CONFIRMED', 'PROXY', proxyId,
       `Manual credential reset confirmed by admin${toPool ? ' · returned to pool' : ' · stays ' + proxy.status.toLowerCase()}`);
-    return { ok: true, toPool };
+    return { ok: true, mode, toPool };
   });
 }
 
@@ -1757,7 +1807,7 @@ export async function markProxyHealthy({ proxyId, actor }: { proxyId: string; ac
       }
     }
     await log(tx, actor.id, 'PROXY.MARK_HEALTHY', 'PROXY', proxyId,
-      `Healthy again · ${active ? `back to serving ${active.orderId}` : 'returned to pool'}`);
+      `Healthy again · ${active ? `back to serving ${active.orderId}` : proxy.upstreamResetPending ? 'held as released until the credential reset at the provider' : 'returned to pool'}`);
     return { ok: true, backTo: active ? active.orderId : null };
   });
   for (const e of emailOutbox) await sendEmail(e);
@@ -1771,6 +1821,9 @@ export async function setProxyMaintenance({ proxyId, on, actor }: { proxyId: str
   const outbox: { chatId: string | null; text: string }[] = [];
   const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
   const result = await prisma.$transaction(async tx => {
+    // Row lock: a release that commits between this read and the write below
+    // (sweep, cancel) must not be overwritten by a stale status.
+    await tx.$queryRaw`SELECT id FROM proxies WHERE id = ${proxyId} FOR UPDATE`;
     const proxy = await tx.proxy.findUnique({
       where: { id: proxyId },
       include: { assignments: { where: { releasedAt: null }, take: 1, include: { order: { include: { client: { select: { id: true, telegramChatId: true, telegramAll: true, email: true, emailIncidents: true } } } } } } },
@@ -1787,7 +1840,8 @@ export async function setProxyMaintenance({ proxyId, on, actor }: { proxyId: str
       // health:'HEALTHY' keeps the AVAILABLE/ASSIGNED ⟹ HEALTHY invariant.
       await tx.proxy.update({
         where: { id: proxyId },
-        data: { status: active ? 'ASSIGNED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
+        // A proxy whose credential reset still waits is not sellable.
+        data: { status: active ? 'ASSIGNED' : proxy.upstreamResetPending ? 'RELEASED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
       });
     }
     // A proxy in maintenance is still on the client's order — tell them, or the
@@ -2743,6 +2797,9 @@ export async function deleteProxy({ proxyId, reason, actor }: {
     if (open || proxy.status === 'ASSIGNED' || proxy.status === 'PROVISIONING') {
       throw new Error(`${proxyId} is serving ${open ? `order ${open.orderId}` : 'an order'} — Release or Replace it first, then delete.`);
     }
+    // Deleting it and registering the same line again would put the previous
+    // client's password back on sale.
+    if (proxy.upstreamResetPending) throw new Error(RESET_COPY.refuseDelete);
 
     // Purge RELEASED history only — an open assignment that slipped past the
     // gate must survive so proxy.delete trips the FK RESTRICT and rolls the

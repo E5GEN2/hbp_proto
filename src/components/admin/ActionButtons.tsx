@@ -228,12 +228,13 @@ export function ReturnToPoolButton({ proxyId }: { proxyId: string }) {
         message="The proxy becomes AVAILABLE for new assignments."
         impact={[
           'Proxy status → AVAILABLE',
-          'Credential / IP rotation markers stamped (next client never inherits live credentials)',
+          'If a client used it since its last credential reset and the automatic reset is on, the password and rotation link are changed at the provider first; the proxy returns to the pool after that',
         ]}
         confirmLabel="Return to pool"
         onConfirm={async () => {
-          await A.returnProxyToPoolAction(proxyId);
-          toast('Proxy returned to pool', proxyId, 'success');
+          const r = await A.returnProxyToPoolAction(proxyId);
+          if (r.resetQueued) toast('Queued for the credential reset', 'It returns to the pool after the reset', 'info');
+          else toast('Proxy returned to pool', proxyId, 'success');
           router.refresh();
         }}
       />
@@ -244,37 +245,52 @@ export function ReturnToPoolButton({ proxyId }: { proxyId: string }) {
 // A released proxy whose password and rotation link are not changed yet at
 // the provider. Retry = run the provider reset now. Confirm = the admin did
 // it by hand and saved the new values on the proxy.
-export function UpstreamResetButtons({ proxyId, canRetry, toPool }: { proxyId: string; canRetry: boolean; toPool: boolean }) {
+export function UpstreamResetButtons({ proxyId, canRetry, mode, toPool }: {
+  proxyId: string; canRetry: boolean;
+  // What Confirm does here — see manualConfirmMode in lib/upstream/reset-rules.
+  mode: 'close' | 'handover' | 'wait';
+  toPool: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
   const router = useRouter();
   const toast = useToast();
+  const handover = mode === 'handover';
   return (
     <>
       {canRetry && (
         <button className="btn" disabled={pending} onClick={() => start(async () => {
           try {
             const r = await A.retryUpstreamResetAction(proxyId);
-            toast(r.done ? 'Credentials changed at the provider' : 'Reset is already running', proxyId, r.done ? 'success' : 'info');
+            if (r.state === 'done') toast('Credential reset finished', proxyId, 'success');
+            else if (r.state === 'none') toast('No reset is waiting for this proxy', proxyId, 'info');
+            else toast('A reset run is already working on this proxy', 'Try again in a few minutes', 'info');
           } catch (e) { toast('Reset failed', (e as Error).message, 'danger'); }
           router.refresh();
         })}>{pending ? 'Resetting…' : 'Retry reset now'}</button>
       )}
-      <button className="btn" disabled={pending} onClick={() => setOpen(true)}>Confirm manual reset</button>
+      {mode !== 'wait' && <button className="btn" disabled={pending} onClick={() => setOpen(true)}>Confirm manual reset</button>}
       <ConfirmAction
         open={open} onClose={() => setOpen(false)}
-        title="Confirm manual credential reset"
+        title={handover ? 'Confirm manual password change' : 'Confirm manual credential reset'}
         entityLabel={`Proxy · ${proxyId}`}
-        message="Confirm only after you changed the password and the rotation link at the provider and saved the new values here with Edit."
-        impact={[
-          'The waiting reset is closed; the system stops retrying',
-          toPool ? 'Proxy status → AVAILABLE: it can be sold again' : 'The proxy stays as it is; use Return to pool when it is ready',
-          'If the old password still works at the provider, the next client shares it with the previous one',
+        message={handover
+          ? 'Confirm only after you changed the password at Xgodo and saved the new one here with Edit.'
+          : 'Confirm only after you changed the password and the rotation link at the provider, saved the new values here with Edit, and made sure no session of the previous client is still open.'}
+        impact={handover ? [
+          'The system does the rest on its next run: new rotation link, open sessions cut, connection put back on its phone',
+          'The proxy stays out of sale until that is done',
+          'Refused while the saved password is still the old one',
+        ] : [
+          'The waiting reset is closed; the system stops working on it',
+          toPool ? 'Proxy status → AVAILABLE: it can be sold again' : 'The proxy stays released; check that it works, then use Return to pool',
+          'Refused while the saved password is still the old one',
+          'The system cannot check the rotation link or open sessions here: if they still work, the next client shares them with the previous one',
         ]}
-        confirmLabel="I changed them — confirm"
+        confirmLabel={handover ? 'I changed the password — continue' : 'I changed them — confirm'}
         onConfirm={async () => {
-          await A.confirmManualUpstreamResetAction(proxyId);
-          toast('Manual reset confirmed', proxyId, 'success');
+          const r = await A.confirmManualUpstreamResetAction(proxyId);
+          toast(r.mode === 'handover' ? 'Confirmed — the system finishes the reset' : 'Manual reset confirmed', proxyId, 'success');
           router.refresh();
         }}
       />

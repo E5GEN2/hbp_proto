@@ -64,6 +64,8 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     if (searchParams.status) return { status: searchParams.status.toUpperCase() as any };
     if (searchParams.health === 'faulty') return { status: 'FAULTY' as const };
     if (searchParams.health === 'maintenance') return { status: 'MAINTENANCE' as const };
+    // Released proxies that wait for the credential reset at the provider.
+    if (searchParams.health === 'reset') return { upstreamResetPending: true };
     return {};
   })();
 
@@ -73,12 +75,14 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     ? { AND: [baseWhere, historyScope] }
     : { AND: [baseWhere, viewWhere, activeScope] };
 
-  const [proxies, total, total_all, faulty, maint, available, assigned, historyCount, catalogItems] = await Promise.all([
+  const [proxies, total, total_all, faulty, maint, resetQueue, resetStuck, available, assigned, historyCount, catalogItems] = await Promise.all([
     prisma.proxy.findMany({ where, orderBy: { id: 'asc' }, skip: (page - 1) * PER_PAGE, take: PER_PAGE }),
     prisma.proxy.count({ where }),
     prisma.proxy.count({ where: { AND: [baseWhere, activeScope] } }),
     prisma.proxy.count({ where: { AND: [baseWhere, { status: 'FAULTY' }, activeScope] } }),
     prisma.proxy.count({ where: { AND: [baseWhere, { status: 'MAINTENANCE' }, activeScope] } }),
+    clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { upstreamResetPending: true }] } }),
+    clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { upstreamResetPending: true, upstreamResetError: { not: null } }] } }),
     clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { status: 'AVAILABLE' }] } }),
     clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { status: 'ASSIGNED' }] } }),
     clientId ? prisma.proxy.count({ where: { AND: [baseWhere, historyScope] } }) : Promise.resolve(0),
@@ -154,6 +158,10 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
             {!clientId && tabLink({ status: 'assigned' }, 'Assigned', assigned, searchParams.status === 'assigned')}
             {!clientId && tabLink({ status: 'available' }, 'Available', available, searchParams.status === 'available')}
             {tabLink({ health: 'maintenance' }, 'Maintenance', maint, searchParams.health === 'maintenance')}
+            {/* Out of sale until the password and rotation link are changed at the
+                provider. Shown only when there is something in it; emphasised
+                when a reset failed. */}
+            {!clientId && (resetQueue > 0 || searchParams.health === 'reset') && tabLink({ health: 'reset' }, resetStuck > 0 ? '⚠ Reset queue' : 'Reset queue', resetQueue, searchParams.health === 'reset', resetStuck > 0)}
             {clientId ? tabLink({ history: '1' }, 'History', historyCount, historyMode) : null}
           </div>
 

@@ -54,7 +54,7 @@ export function nextResetStep(done: number): ResetStep | null {
  *  resetOn = false: as before — back to the pool at once, markers stamped.
  *  resetOn = true: parked as RELEASED with the reset pending; `toPool` says
  *  whether the proxy returns to the pool by itself when the reset is done. */
-export function releasedProxyData(now: Date, resetOn: boolean, toPool: boolean) {
+export function releasedProxyData(now: Date, resetOn: boolean, toPool: boolean, pwHash: string | null = null) {
   if (!resetOn) {
     return toPool
       ? { status: 'AVAILABLE' as const, health: 'HEALTHY' as const, currentOrderId: null, securityResetAt: now, passwordRotatedAt: now, ipRotatedAt: now }
@@ -64,6 +64,7 @@ export function releasedProxyData(now: Date, resetOn: boolean, toPool: boolean) 
     status: 'RELEASED' as const, currentOrderId: null,
     upstreamResetPending: true, upstreamResetReturn: toPool, upstreamResetStep: 0,
     upstreamResetAttempts: 0, upstreamResetSince: now, upstreamResetClaimedAt: null, upstreamResetError: null,
+    upstreamResetManual: false, upstreamResetPwHash: pwHash,
   };
 }
 
@@ -72,6 +73,7 @@ export function resetDoneData(now: Date, toPool: boolean) {
   return {
     upstreamResetPending: false, upstreamResetReturn: false, upstreamResetStep: 0,
     upstreamResetClaimedAt: null, upstreamResetError: null, securityResetAt: now,
+    upstreamResetManual: false, upstreamResetPwHash: null,
     ...(toPool ? { status: 'AVAILABLE' as const, health: 'HEALTHY' as const } : {}),
   };
 }
@@ -89,11 +91,67 @@ export function resetDue(p: { upstreamResetAttempts: number; upstreamResetClaime
   return age >= (p.upstreamResetAttempts >= RESET_FAST_ATTEMPTS ? RESET_SLOW_MS : RESET_FAST_MS);
 }
 
+// A run owns its proxy for RESET_LEASE_MS after the claim: nobody else — the
+// next sweep, a second replica, an admin's Retry or Confirm — may touch the
+// reset meanwhile. One run is cut off at RESET_RUN_BUDGET_MS, well inside the
+// lease, and the lease ends before the next retry is due.
+export const RESET_LEASE_MS = 3 * 60 * 1000;
+export const RESET_RUN_BUDGET_MS = 90 * 1000;
+// The whole sweep step. The sweep runs every 5 minutes and must not overrun.
+export const RESET_BATCH_BUDGET_MS = 100 * 1000;
+
+// A run clears the stored error when it claims and writes one when it fails:
+// "claimed a moment ago and no error" = a run is working (or died without a
+// word — then the lease runs out). A run that failed has let go at once.
+export function resetLeased(p: { upstreamResetClaimedAt: Date | null; upstreamResetError: string | null }, now: number): boolean {
+  return !!p.upstreamResetClaimedAt && !p.upstreamResetError && now - p.upstreamResetClaimedAt.getTime() < RESET_LEASE_MS;
+}
+
+/** The resets the sweep may attempt now, as a database filter — the limit of
+ *  one run must count only rows that are really attempted, else rows that
+ *  wait for an admin or for the hourly retry would block all newer ones. */
+export function resetQueueWhere(now: number) {
+  return {
+    upstreamResetPending: true, upstreamResetManual: false,
+    OR: [
+      { upstreamResetClaimedAt: null },
+      { upstreamResetAttempts: { lt: RESET_FAST_ATTEMPTS }, upstreamResetClaimedAt: { lte: new Date(now - RESET_FAST_MS) } },
+      { upstreamResetAttempts: { gte: RESET_FAST_ATTEMPTS }, upstreamResetClaimedAt: { lte: new Date(now - RESET_SLOW_MS) } },
+    ],
+  };
+}
+
+/** Does this proxy need a reset before it may return to the pool?
+ *  Yes when a client left it at or after its last finished reset. */
+export function needsResetBeforePool(lastReleasedAt: Date | null, securityResetAt: Date | null): boolean {
+  if (!lastReleasedAt) return false;
+  return !securityResetAt || securityResetAt.getTime() <= lastReleasedAt.getTime();
+}
+
+/** What "Confirm manual reset" does.
+ *  - close: the system cannot do this reset (not an Xgodo proxy, no token, or
+ *    a final provider refusal). The admin's word closes it.
+ *  - handover: the admin changed the password by hand; the system still
+ *    changes the link, cuts the sessions and returns the proxy.
+ *  - wait: the system already changed the credentials and is cutting the
+ *    sessions / re-attaching the phone. Nothing to confirm — Retry instead. */
+export type ManualConfirmMode = 'close' | 'handover' | 'wait';
+export const DETACH_STEP = RESET_STEPS.indexOf('detach');
+export function manualConfirmMode(p: { linked: boolean; step: number; manual: boolean }): ManualConfirmMode {
+  if (!p.linked || p.manual) return 'close';
+  return p.step < DETACH_STEP ? 'handover' : 'wait';
+}
+
 export const RESET_COPY = {
+  linkGone: 'Xgodo does not know the stored rotation link any more (it was changed there, and the new one was not saved here). Copy the new link from the Xgodo device page with Edit, then press Retry.',
+  samePassword: 'The password saved on this proxy is still the one the previous client had. Change it at the provider, save the new one here with Edit, then confirm.',
+  running: 'A reset run is working on this proxy right now. Try again in a few minutes.',
+  waitForSystem: 'The credentials are already changed. The system is now cutting the sessions and putting the connection back on its phone — use Retry, not a manual confirmation.',
+  refuseDelete: 'The credential reset of this proxy is not finished — finish or confirm it first, then delete.',
   notLinked: 'Not an Xgodo proxy (login or rotation link has another shape). Change the password and the rotation link at the provider by hand, save them here, then confirm the manual reset.',
   noToken: 'XGODO_API_TOKEN is not set on the server. The reset waits; nothing was changed at the provider.',
   refuseReturn: 'The credential reset of this proxy is not finished. Wait for it, retry it, or confirm a manual reset.',
-  pendingChip: 'Reset pending',
+  pendingChip: 'Reset queued',
   failedChip: 'Reset failed',
 } as const;
 

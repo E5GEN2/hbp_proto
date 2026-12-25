@@ -189,8 +189,8 @@ export const retryUpstreamResetAction = guarded(async function retryUpstreamRese
   await getAdminActor();
   const r = await runUpstreamReset(String(proxyId), { force: true });
   bust();
-  if (!r.ok) throw new Error(r.message || 'Reset failed');
-  return { ok: true, done: r.done };
+  if (r.state === 'failed') throw new Error(r.message || 'Reset failed');
+  return { ok: true, state: r.state };
 });
 
 export const returnProxyToPoolAction = guarded(async function returnProxyToPoolAction(proxyId: string) {

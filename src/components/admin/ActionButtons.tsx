@@ -334,12 +334,14 @@ export function MarkHealthyButton({ proxyId }: { proxyId: string }) {
         impact={[
           'Health → HEALTHY',
           'Back to serving its order (ASSIGNED) if one is still attached, otherwise → AVAILABLE',
+          'With no order, and if a client used it since its last credential reset while the automatic reset is on: the password and rotation link are changed at the provider first; it enters the pool after that',
           'Replacement-pending exception on the attached order clears',
         ]}
         confirmLabel="Mark healthy"
         onConfirm={async () => {
-          await A.markProxyHealthyAction(proxyId);
-          toast('Proxy marked healthy', proxyId, 'success');
+          const r = await A.markProxyHealthyAction(proxyId);
+          if (r?.resetQueued) toast('Healthy — queued for the credential reset', 'It enters the pool after the reset', 'info');
+          else toast('Proxy marked healthy', proxyId, 'success');
           router.refresh();
         }}
       />

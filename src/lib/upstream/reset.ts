@@ -157,8 +157,9 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
       returned = false;
     }
     if (closed.count === 0) return out('running');
+    // The reset IS done; a lost log line must not turn it into a failure.
     await prisma.log.create({ data: { actorId: null, action: 'PROXY.UPSTREAM_RESET', objectType: 'PROXY', objectId: proxyId,
-      detail: `Credential reset finished at Xgodo · new password · ${ref.linkId ? 'new rotation link' : 'no rotation link on this proxy'} · sessions cut${returned ? ' · returned to pool' : ' · stays released'}` } });
+      detail: `Credential reset finished at Xgodo · new password · ${ref.linkId ? 'new rotation link' : 'no rotation link on this proxy'} · sessions cut${returned ? ' · returned to pool' : ' · stays released'}` } }).catch(() => undefined);
     return out('done');
   } catch (e) {
     if (e instanceof LostClaim) return out('running');
@@ -178,14 +179,14 @@ export type ResetBatch = {
   /** One line when the provider could not be reached in this run. */
   blocked: string | null;
   /** Xgodo proxies that wait only because the server has no API token. */
-  noToken: number;
+  noToken: string[];
 };
 
 /** Sweep step: every pending reset that is due. One proxy at a time — the
  *  provider documents no rate limit, so the portal stays gentle. */
 export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
   const started = Date.now();
-  let done = 0; const failed: ResetOutcome[] = []; let blocked: string | null = null; let noToken = 0;
+  let done = 0; const failed: ResetOutcome[] = []; let blocked: string | null = null; let noToken: string[] = [];
   const sel = { id: true, username: true, rotationUrl: true } as const;
   const order = [{ upstreamResetClaimedAt: { sort: 'asc', nulls: 'first' } }, { upstreamResetSince: 'asc' }] as const;
 
@@ -194,7 +195,7 @@ export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
     // still told apart (they need an admin either way); the rest just wait.
     const rows = await prisma.proxy.findMany({ where: resetQueueWhere(started), select: sel });
     for (const r of rows) {
-      if (xgodoRef(r)) { noToken++; continue; }
+      if (xgodoRef(r)) continue;
       const o = await runUpstreamReset(r.id);
       if (o.state === 'failed') failed.push(o);
     }
@@ -218,6 +219,11 @@ export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
         }
       }
     }
+  }
+  if (!X.xgodoConfigured()) {
+    // Every Xgodo proxy that waits only for the token — due or not.
+    const all = await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: false }, select: sel, orderBy: { upstreamResetSince: 'asc' } });
+    noToken = all.filter(r => xgodoRef(r)).map(r => r.id);
   }
   const manual = (await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: true }, select: { id: true }, orderBy: { upstreamResetSince: 'asc' } })).map(r => r.id);
   return { done, failed, manual, blocked, noToken };

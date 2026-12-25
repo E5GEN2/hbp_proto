@@ -117,7 +117,7 @@ let running = false;
 // 5-minute run. In-memory: a restart
 // re-alerts once, which is the right bias.
 let lastErrorAlert: { signature: string; at: number } | null = null;
-let lastResetReminder: { count: number; at: number } | null = null;
+let lastResetReminder: { ids: string[]; at: number } | null = null;
 
 export async function runSweep(): Promise<SweepResult> {
   const ranAt = new Date().toISOString();
@@ -838,10 +838,10 @@ export async function runSweep(): Promise<SweepResult> {
       // Proxies that wait for a person are a standing state, not an error of
       // this run: own reminder, own pace (sweep-guard.ts). The marker is set
       // only by a delivered message.
-      const waiting = r.manual.length + r.noToken;
-      if (waiting === 0) lastResetReminder = null;
+      const waiting = [...r.manual, ...r.noToken];
+      if (waiting.length === 0) lastResetReminder = null;
       else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken))) {
-        lastResetReminder = { count: waiting, at: Date.now() };
+        lastResetReminder = { ids: waiting, at: Date.now() };
       }
     });
 

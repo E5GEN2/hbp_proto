@@ -21,7 +21,7 @@ export function xgodoConfigured(): boolean {
   return !!process.env.XGODO_API_TOKEN;
 }
 
-async function call<T>(path: string, body: Record<string, unknown>): Promise<T> {
+async function call<T>(path: string, body: Record<string, unknown>, opts: { voidAnswer?: boolean } = {}): Promise<T> {
   const token = process.env.XGODO_API_TOKEN;
   if (!token) throw new XgodoError('XGODO_API_TOKEN is not set', 0, true);
   let res: Response;
@@ -37,7 +37,12 @@ async function call<T>(path: string, body: Record<string, unknown>): Promise<T> 
     throw new XgodoError(`Xgodo ${path}: no answer (${(e as Error)?.name || 'network error'})`, 0, true);
   }
   let json: Record<string, unknown> | null = null;
-  try { json = await res.json(); } catch { /* not JSON */ }
+  let empty = false;
+  try {
+    const text = await res.text();
+    empty = text.trim() === '';
+    if (!empty) json = JSON.parse(text);
+  } catch { /* not JSON */ }
   if (!res.ok || json?.success === false) {
     // The provider's own message is short text; keep it, bounded.
     const msg = String(json?.message ?? json?.msg ?? json?.error ?? '').slice(0, 160);
@@ -45,6 +50,9 @@ async function call<T>(path: string, body: Record<string, unknown>): Promise<T> 
   }
   // A 2xx answer that is not a JSON object (an interstitial or maintenance
   // page served with 200) is NOT a success: nothing proves the call happened.
+  // The docs show no answer body for the calls that return nothing
+  // (attach, detach, whitelist remove): an EMPTY 2xx is their success.
+  if (empty && opts.voidAnswer) return {} as T;
   if (!json || typeof json !== 'object' || Array.isArray(json)) {
     throw new XgodoError(`Xgodo ${path}: HTTP ${res.status} without a JSON answer`, 0, true);
   }
@@ -84,12 +92,12 @@ export async function rotateLink(linkId: string): Promise<{ id: string; url: str
 
 /** Takes the connection off its device: open sessions end, nothing routes. */
 export async function detachConnection(connectionId: string): Promise<void> {
-  await call('/devices/connections/association/delete', { connection_id: connectionId });
+  await call('/devices/connections/association/delete', { connection_id: connectionId }, { voidAnswer: true });
 }
 
 /** Puts the connection back on a device. */
 export async function attachConnection(connectionId: string, deviceId: string): Promise<void> {
-  await call('/devices/connections/association/set', { connection_id: connectionId, device_id: deviceId });
+  await call('/devices/connections/association/set', { connection_id: connectionId, device_id: deviceId }, { voidAnswer: true });
 }
 
 export async function listWhitelist(connectionId: string): Promise<string[]> {
@@ -98,5 +106,5 @@ export async function listWhitelist(connectionId: string): Promise<string[]> {
 }
 
 export async function removeWhitelist(connectionId: string, pattern: string): Promise<void> {
-  await call('/devices/connections/whitelist/remove', { connection_id: connectionId, pattern });
+  await call('/devices/connections/whitelist/remove', { connection_id: connectionId, pattern }, { voidAnswer: true });
 }

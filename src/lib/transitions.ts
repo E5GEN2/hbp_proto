@@ -1661,15 +1661,20 @@ export async function releaseProxy({ proxyId, actor }: { proxyId: string; actor:
 // for the reset instead and returns to the pool after it. true = queued.
 async function queueResetIfNeeded(
   tx: Prisma.TransactionClient,
-  proxy: { id: string; password: string; securityResetAt: Date | null; upstreamResetPending: boolean },
-  now: Date, fromStatus: 'RELEASED' | 'FAULTY' | 'MAINTENANCE',
+  proxy: { id: string; password: string; securityResetAt: Date | null; passwordRotatedAt: Date | null; upstreamResetPending: boolean },
+  now: Date, fromStatus: 'RELEASED' | 'FAULTY',
 ): Promise<boolean> {
   if (proxy.upstreamResetPending) return false;
   const last = await tx.assignment.findFirst({ where: { proxyId: proxy.id, releasedAt: { not: null } }, orderBy: { releasedAt: 'desc' }, select: { releasedAt: true } });
   if (!needsResetBeforePool(last?.releasedAt ?? null, proxy.securityResetAt)) return false;
+  // The fingerprint means "the password the previous client had". If an
+  // admin already changed the password after that rental, there is no such
+  // fingerprint to keep (a later manual confirmation must not ask for a
+  // second change).
+  const changedSince = !!proxy.passwordRotatedAt && proxy.passwordRotatedAt.getTime() > last!.releasedAt!.getTime();
   const r = await tx.proxy.updateMany({
     where: { id: proxy.id, status: fromStatus, upstreamResetPending: false },
-    data: { ...releasedProxyData(now, true, true, passwordHash(proxy.password))!, health: 'HEALTHY' },
+    data: { ...releasedProxyData(now, true, true, changedSince ? null : passwordHash(proxy.password))!, health: 'HEALTHY' },
   });
   if (r.count === 0) throw new Error('The proxy changed at the same time — reload and try again');
   return true;
@@ -1727,9 +1732,10 @@ export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confi
     const now = new Date();
     if (resetLeased(proxy, now.getTime())) throw new Error(RESET_COPY.running);
     const xgodo = !!xgodoRef(proxy);
+    // (step > 0 keeps an Xgodo proxy out of the plain close even after an Edit changed its login or link)
     const opt = manualOptions({ xgodo, canRun: xgodo && xgodoConfigured(), step: proxy.upstreamResetStep });
     const mode = kind === 'override' ? (opt.override ? 'override' : null) : opt.close ? 'close' : opt.handover ? 'handover' : null;
-    if (!mode) throw new Error(kind === 'override' ? 'Only an Xgodo proxy can be closed without the system — confirm the manual reset instead' : RESET_COPY.waitForSystem);
+    if (!mode) throw new Error(kind === 'override' ? 'This reset is closed with "Confirm manual reset"' : RESET_COPY.waitForSystem);
     // The password is the one thing the portal can check: while the system
     // has not changed it, it must differ from the one the previous client had.
     if (proxy.upstreamResetStep === 0 && proxy.upstreamResetPwHash && passwordHash(proxy.password) === proxy.upstreamResetPwHash) {
@@ -1847,7 +1853,6 @@ export async function setProxyMaintenance({ proxyId, on, actor }: { proxyId: str
       include: { assignments: { where: { releasedAt: null }, take: 1, include: { order: { include: { client: { select: { id: true, telegramChatId: true, telegramAll: true, email: true, emailIncidents: true } } } } } } },
     });
     if (!proxy) throw new Error('Proxy not found');
-    let resetQueued = false;
     if (on) {
       if (proxy.status !== 'AVAILABLE' && proxy.status !== 'ASSIGNED') {
         throw new Error(`Only AVAILABLE or ASSIGNED proxies can enter maintenance (this one is ${proxy.status})`);
@@ -1857,9 +1862,10 @@ export async function setProxyMaintenance({ proxyId, on, actor }: { proxyId: str
       if (proxy.status !== 'MAINTENANCE') throw new Error('Proxy is not in maintenance');
       const active = proxy.assignments[0];
       // health:'HEALTHY' keeps the AVAILABLE/ASSIGNED ⟹ HEALTHY invariant.
-      // Same rule as Mark healthy: no order = a way into the pool.
-      resetQueued = !active && await upstreamResetOnInTx(tx) && await queueResetIfNeeded(tx, proxy, new Date(), 'MAINTENANCE');
-      if (!resetQueued) await tx.proxy.update({
+      // Not a new way into the pool: only an AVAILABLE or ASSIGNED proxy can
+      // enter maintenance, so it goes back where it was — unless a reset
+      // began to wait meanwhile (its order ended during the maintenance).
+      await tx.proxy.update({
         where: { id: proxyId },
         // A proxy whose credential reset still waits is not sellable.
         data: { status: active ? 'ASSIGNED' : proxy.upstreamResetPending ? 'RELEASED' : 'AVAILABLE', health: 'HEALTHY', currentOrderId: active ? active.orderId : null },
@@ -1890,8 +1896,8 @@ export async function setProxyMaintenance({ proxyId, on, actor }: { proxyId: str
           `/proxies/${proxyId}`, 'View proxy') });
       }
     }
-    await log(tx, actor.id, 'PROXY.MAINTENANCE', 'PROXY', proxyId, on ? 'Entered maintenance' : resetQueued ? 'Left maintenance · queued for the credential reset at the provider · returns to the pool after it' : 'Left maintenance');
-    return { ok: true, resetQueued };
+    await log(tx, actor.id, 'PROXY.MAINTENANCE', 'PROXY', proxyId, on ? 'Entered maintenance' : 'Left maintenance');
+    return { ok: true };
   });
   for (const m of outbox) await sendTelegram(m.chatId, m.text);
   for (const e of emailOutbox) await sendEmail(e);
@@ -2698,7 +2704,10 @@ export async function registerProxies({ inputs, actor }: { inputs: RegisterProxy
       // The same provider line under another host or port, while its
       // credential reset still waits, would put the previous client's
       // password on sale as a "new" proxy.
-      const waiting = await tx.proxy.findFirst({ where: { username: input.username.trim(), upstreamResetPending: true }, select: { id: true } });
+      // Only for an Xgodo login: there the login IS the line. Other providers
+      // may share one login across lines.
+      const waiting = xgodoRef({ username: input.username.trim(), rotationUrl: null })
+        ? await tx.proxy.findFirst({ where: { username: input.username.trim(), upstreamResetPending: true }, select: { id: true } }) : null;
       if (waiting) throw new Error(`${at}: login ${input.username.trim()} is already registered as ${waiting.id}, which ${RESET_COPY.resetOpen}`);
 
       const id = batchIds[i];
@@ -2777,6 +2786,9 @@ export async function updateProxyCredentials({ proxyId, password, rotationUrl, l
       data: {
         ...(pwChanged ? { password: pw, passwordRotatedAt: new Date() } : {}),
         ...(urlChanged ? { rotationUrl: url } : {}),
+        // New values on a proxy whose reset waits: the stored error may no
+        // longer be true, and the system should look at the proxy again.
+        ...(proxy.upstreamResetPending ? { upstreamResetError: null, upstreamResetManual: false, upstreamResetClaimedAt: null } : {}),
       },
     });
     if (w.count === 0) throw new Error(RESET_COPY.editStale);

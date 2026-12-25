@@ -116,6 +116,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
         try {
           const r = await bulkProxyAction(kind, chunks[i], reason);
           result.ok.push(...r.ok); result.failed.push(...r.failed);
+          if (r.queued?.length) (result.queued ??= []).push(...r.queued);
         } catch (e: any) {
           const why = e?.message || 'Request failed';
           for (const id of chunks[i]) result.failed.push({ id, error: `${why} — outcome not confirmed, check this proxy` });
@@ -128,7 +129,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
       busyRef.current = false;
       setBusy(null);
       setLast({ kind, result });
-      toast(proxyBulkSummary(kind, result), '', result.failed.length ? 'warning' : 'success');
+      toast(proxyBulkSummary(kind, result), '', result.failed.length || result.queued?.length ? 'warning' : 'success');
       clear();
       router.refresh();
     }

@@ -58,7 +58,7 @@ const SWITCH_CONFIRM: Record<SystemSwitchKey, { on?: { title: string; impact: st
         'One proxy normally takes under 5 minutes; a large order takes several runs (up to 25 proxies per 5-minute run). If the provider does not answer, the proxy stays out of sale, the system retries, and you get an alert',
         'A proxy that is not an Xgodo proxy always waits for you: reset it by hand and confirm on its page',
         'Needs XGODO_API_TOKEN on the server. Without it every released proxy waits',
-        'Proxies that are in the pool now are NOT changed: they keep the password and link of their last client until their next rental ends. Released proxies that never had a reset get one when you return them to the pool',
+        'Proxies that are in the pool now are NOT changed: they keep the password and link of their last client until their next rental ends. Released or faulty proxies that never had a reset get one when you use Return to pool or Mark healthy',
         'Also at every release, with this switch on or off: the allowed IPs and the label the client set on the proxy are removed',
       ],
       label: 'Switch on',

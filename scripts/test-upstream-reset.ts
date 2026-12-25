@@ -91,6 +91,7 @@ eq('Xgodo, untouched, token set → admin may change the password, system does t
 eq('Xgodo, system already changed the password → no handover (nothing to change by hand)', [1, 2, 3].map(step => manualOptions({ xgodo: true, canRun: true, step }).handover), [false, false, false]);
 eq('Xgodo is NEVER a plain close — whatever the token state (a detached proxy must not reach the pool by a click)', [0, 1, 2, 3].flatMap(step => [true, false].map(canRun => manualOptions({ xgodo: true, canRun, step }).close)), Array(8).fill(false));
 eq('Xgodo without a token → only the override (stays released)', manualOptions({ xgodo: true, canRun: false, step: 3 }), { close: false, handover: false, override: true });
+eq('the system already worked on it, then an Edit made it look non-Xgodo → still no plain close, no handover', [1, 2, 3].map(step => manualOptions({ xgodo: false, canRun: false, step })), Array(3).fill({ close: false, handover: false, override: true }));
 
 // ── a rotation link that would silently unlink the proxy ───────────────────
 eq('canonical link ok', xgodoLinkShapeError(`https://xgodo.com/ip-rotate/${LINK}`), null);
@@ -99,15 +100,16 @@ eq('empty ok', xgodoLinkShapeError(null), null);
 eq('http / www / query / short id at Xgodo → refused', ['http://xgodo.com/ip-rotate/' + LINK, 'https://www.xgodo.com/ip-rotate/' + LINK, 'https://xgodo.com/ip-rotate/abc', 'https://xgodo.com/x/' + LINK].map(u => !!xgodoLinkShapeError(u)), [true, true, true, true]);
 
 // ── the reminder for proxies that wait for a person ────────────────────────
-eq('nobody waits → no reminder', shouldRemindResets(null, 0, t), false);
-eq('first one → at once', shouldRemindResets(null, 1, t), true);
-eq('same number, 10 minutes later → quiet', shouldRemindResets({ count: 2, at: t - 600_000 }, 2, t), false);
-eq('one more → at once', shouldRemindResets({ count: 2, at: t - 600_000 }, 3, t), true);
-eq('fewer → quiet', shouldRemindResets({ count: 2, at: t - 600_000 }, 1, t), false);
-eq('still waiting after the interval → again', shouldRemindResets({ count: 2, at: t - RESET_REMINDER_MS }, 2, t), true);
-const rem = formatResetReminder(['PXY-1', 'PXY-2'], 3);
-eq('reminder names both causes, never says "retried"', [/2 proxies wait for an admin/.test(rem), /3 Xgodo proxies wait because XGODO_API_TOKEN/.test(rem), /retried on the next run/.test(rem)], [true, true, false]);
-eq('reminder for one', /1 proxy waits for an admin/.test(formatResetReminder(['PXY-1'], 0)), true);
+eq('nobody waits → no reminder', shouldRemindResets(null, [], t), false);
+eq('first one → at once', shouldRemindResets(null, ['A'], t), true);
+eq('same proxies, 10 minutes later → quiet', shouldRemindResets({ ids: ['A', 'B'], at: t - 600_000 }, ['B', 'A'], t), false);
+eq('a new proxy → at once', shouldRemindResets({ ids: ['A', 'B'], at: t - 600_000 }, ['A', 'B', 'C'], t), true);
+eq('fewer → quiet', shouldRemindResets({ ids: ['A', 'B'], at: t - 600_000 }, ['A'], t), false);
+eq('four closed, three NEW ones stuck (the number is lower, the proxies are new) → at once', shouldRemindResets({ ids: ['A', 'B', 'C', 'D', 'E'], at: t - 600_000 }, ['A', 'X', 'Y', 'Z'], t), true);
+eq('still waiting after the interval → again', shouldRemindResets({ ids: ['A'], at: t - RESET_REMINDER_MS }, ['A'], t), true);
+const rem = formatResetReminder(['PXY-1', 'PXY-2'], ['PXY-7', 'PXY-8', 'PXY-9']);
+eq('reminder names both causes, never says "retried"', [/2 proxies wait for an admin/.test(rem), /3 Xgodo proxies wait because XGODO_API_TOKEN/.test(rem), /retried on the next run/.test(rem), /Nothing was changed/.test(rem)], [true, true, false, false]);
+eq('reminder for one', /1 proxy waits for an admin/.test(formatResetReminder(['PXY-1'], [])), true);
 
 // ── password fingerprint ───────────────────────────────────────────────────
 eq('same password → same fingerprint; another → another; never the password itself', [passwordHash('pw1') === passwordHash('pw1'), passwordHash('pw1') === passwordHash('pw2'), passwordHash('pw1').includes('pw1'), passwordHash('pw1').length], [true, false, false, 64]);
@@ -133,7 +135,7 @@ eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', 
     calls.push({ url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body) });
     const a = answer(path);
     if (a.throwIt) throw Object.assign(new Error('boom'), { name: 'TimeoutError' });
-    return { ok: a.status >= 200 && a.status < 300, status: a.status, json: async () => { if (a.json === undefined) throw new Error('no json'); return a.json; } };
+    return { ok: a.status >= 200 && a.status < 300, status: a.status, text: async () => (a.json === undefined ? '<html>' : JSON.stringify(a.json)) };
   };
   const rejects = async (fn: () => Promise<unknown>) => { try { await fn(); return null; } catch (e) { return e as X.XgodoError; } };
 
@@ -173,12 +175,16 @@ eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', 
   eq('whitelist list keeps strings only', await X.listWhitelist('abcd12345678'), ['203.0.113.5', '10.0.0.0/8']);
 
   // HTTP 200 without JSON (a maintenance page) is not a success
-  (globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => { throw new Error('html'); } });
+  let page = '<html>maintenance</html>';
+  (globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, text: async () => page });
   const eHtml = await rejects(() => X.detachConnection('abcd12345678'));
-  eq('200 without a JSON answer → error, retryable, treated as an outage (status 0)', [eHtml instanceof X.XgodoError, eHtml?.retryable, eHtml?.status], [true, true, 0]);
+  eq('200 with a page that is not JSON → error, retryable, treated as an outage (status 0)', [eHtml instanceof X.XgodoError, eHtml?.retryable, eHtml?.status], [true, true, 0]);
+  page = '';
+  eq('empty 200 on a call that returns nothing (detach) → success', await rejects(() => X.detachConnection('abcd12345678')), null);
+  eq('empty 200 on a call that must return data (password) → error', (await rejects(() => X.rotatePassword('abcd12345678'))) instanceof X.XgodoError, true);
   (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init: { headers: Record<string, string>; body: string }) => {
     calls.push({ url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body) });
-    return { ok: true, status: 200, json: async () => ({ success: true }) };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ success: true }) };
   };
 
   // production never follows a base override

@@ -74,7 +74,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
             {(proxy.status === 'ASSIGNED' || proxy.status === 'FAULTY') && <ReleaseProxyButton proxyId={proxy.id} />}
             {proxy.status !== 'FAULTY' && <MarkFaultyButton proxyId={proxy.id} />}
             {/* Hard delete — only when not serving an order (server re-checks). */}
-            {!active && proxy.status !== 'ASSIGNED' && proxy.status !== 'PROVISIONING' && <DeleteProxyButton proxyId={proxy.id} />}
+            {!active && proxy.status !== 'ASSIGNED' && proxy.status !== 'PROVISIONING' && !proxy.upstreamResetPending && <DeleteProxyButton proxyId={proxy.id} />}
           </div>
         </div>
 
@@ -87,10 +87,11 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                   : 'Credential reset is waiting — this proxy is not for sale yet'}
               </div>
               <div className="exc-banner-desc">
-                {proxy.upstreamResetError
-                  ? (/[.!?]$/.test(proxy.upstreamResetError.trim()) ? proxy.upstreamResetError.trim() : `${proxy.upstreamResetError.trim()}.`)
-                  : !resetLinked ? RESET_COPY.notLinked
+                {/* What is true NOW comes first; a stored error is the result of the last run. */}
+                {!resetLinked ? (proxy.upstreamResetStep > 0 ? 'The login or rotation link of this proxy no longer has the Xgodo shape, so the system cannot finish the reset it started. Restore them with Edit and press Retry, or close the reset without the system.' : RESET_COPY.notLinked)
                   : !resetCanRun ? RESET_COPY.noToken
+                  : proxy.upstreamResetError
+                  ? (/[.!?]$/.test(proxy.upstreamResetError.trim()) ? proxy.upstreamResetError.trim() : `${proxy.upstreamResetError.trim()}.`)
                   : 'The password and the rotation link of the last client are changed at Xgodo, then open sessions are cut. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
                 {' '}
                 {resetLinked && resetNext && <>Next step: {resetStepLabel[resetNext]} ({proxy.upstreamResetStep} of {RESET_STEPS.length} done). </>}
@@ -99,8 +100,8 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                 {proxy.upstreamResetSince && <>Waiting since {fmtAdminStamp(proxy.upstreamResetSince)}. </>}
                 {!(proxy.status === 'RELEASED' && proxy.health === 'HEALTHY') ? `After the reset it keeps its status (${cap(proxy.status)}).`
                   : !proxy.upstreamResetReturn ? 'After the reset it stays released until you return it to the pool.'
-                  : resetLinked ? 'When the system finishes the reset, the proxy returns to the pool by itself.'
-                  : 'After you confirm the manual reset it returns to the pool.'}
+                  : resetOptions.close ? 'After you confirm the manual reset it returns to the pool.'
+                  : 'When the system finishes the reset, the proxy returns to the pool by itself; closed without the system, it stays released.'}
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
                 <UpstreamResetButtons proxyId={proxy.id} canRetry={resetCanRun} options={resetOptions} step={proxy.upstreamResetStep}

@@ -144,8 +144,11 @@ export function needsResetBeforePool(lastReleasedAt: Date | null, securityResetA
 export const DETACH_STEP = RESET_STEPS.indexOf('detach');
 export type ManualOptions = { close: boolean; handover: boolean; override: boolean };
 export function manualOptions(p: { xgodo: boolean; canRun: boolean; step: number }): ManualOptions {
-  if (!p.xgodo) return { close: true, handover: false, override: false };
-  return { close: false, handover: p.canRun && p.step === 0, override: true };
+  // step > 0 = the system already worked on it as an Xgodo proxy; whatever
+  // its fields say now (an Edit can change them), it is not a plain close.
+  const touched = p.step > 0;
+  if (!p.xgodo && !touched) return { close: true, handover: false, override: false };
+  return { close: false, handover: p.xgodo && p.canRun && !touched, override: true };
 }
 
 /** A rotation URL that points at Xgodo but not in the one shape the API can
@@ -169,7 +172,7 @@ export const RESET_COPY = {
   resetOpen: 'has a credential reset waiting — finish it first',
   refuseDelete: 'The credential reset of this proxy is not finished — finish or confirm it first, then delete.',
   notLinked: 'Not an Xgodo proxy (login or rotation link has another shape). Change the password and the rotation link at the provider by hand, save them here, then confirm the manual reset.',
-  noToken: 'XGODO_API_TOKEN is not set on the server. The reset waits; nothing was changed at the provider.',
+  noToken: 'XGODO_API_TOKEN is not set on the server, so the system cannot work on this reset. It waits.',
   refuseReturn: 'The credential reset of this proxy is not finished. Wait for it, retry it, or confirm a manual reset.',
   pendingChip: 'Reset queued',
   failedChip: 'Reset failed',

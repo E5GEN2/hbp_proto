@@ -65,19 +65,22 @@ export function formatSweepAlert(errors: SweepError[]): string {
 // grows, then every RESET_REMINDER_MS while any wait.
 export const RESET_REMINDER_MS = 3 * 3_600_000;
 
-export function shouldRemindResets(last: { count: number; at: number } | null, count: number, nowMs: number): boolean {
-  if (count <= 0) return false;
+export function shouldRemindResets(last: { ids: string[]; at: number } | null, ids: string[], nowMs: number): boolean {
+  if (ids.length === 0) return false;
   if (!last) return true;
-  return count > last.count || nowMs - last.at >= RESET_REMINDER_MS;
+  // A proxy that was not in the last delivered message → tell at once.
+  const known = new Set(last.ids);
+  return ids.some(id => !known.has(id)) || nowMs - last.at >= RESET_REMINDER_MS;
 }
 
-export function formatResetReminder(manualIds: string[], noToken: number): string {
+export function formatResetReminder(manualIds: string[], noTokenIds: string[]): string {
+  const list = (ids: string[]) => `${ids.slice(0, 10).map(esc).join(', ')}${ids.length > 10 ? '…' : ''}`;
   const lines: string[] = ['🔑 <b>Proxies out of sale: credential reset needs a person</b>'];
   if (manualIds.length) {
-    lines.push(`• ${manualIds.length} ${manualIds.length === 1 ? 'proxy waits' : 'proxies wait'} for an admin (the system does not retry these): ${manualIds.slice(0, 10).map(esc).join(', ')}${manualIds.length > 10 ? '…' : ''}`);
+    lines.push(`• ${manualIds.length} ${manualIds.length === 1 ? 'proxy waits' : 'proxies wait'} for an admin (the system does not retry these): ${list(manualIds)}`);
   }
-  if (noToken > 0) {
-    lines.push(`• ${noToken} Xgodo ${noToken === 1 ? 'proxy waits' : 'proxies wait'} because XGODO_API_TOKEN is not set on the server. Nothing was changed at the provider.`);
+  if (noTokenIds.length) {
+    lines.push(`• ${noTokenIds.length} Xgodo ${noTokenIds.length === 1 ? 'proxy waits' : 'proxies wait'} because XGODO_API_TOKEN is not set on the server: ${list(noTokenIds)}`);
   }
   lines.push('Admin → Proxies → Reset queue. This reminder repeats every 3 hours while any wait.');
   return lines.join('\n');

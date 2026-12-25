@@ -9,6 +9,7 @@ import { prisma } from './prisma';
 import { appUrl } from './app-url';
 import { sendEmail, emailVerificationEmail } from './email';
 import { safeReturn } from './safe-return';
+import { trackServerEvent } from './track';
 
 export const VERIFY_TTL_MINUTES = 15;
 const VERIFY_TTL_MS = VERIFY_TTL_MINUTES * 60 * 1000;
@@ -66,5 +67,6 @@ export async function completeVerification(userId: string, tokenRowId: number): 
         })]
       : []),
   ]);
+  if (flipped) await trackServerEvent('email_verified', { userId, path: '/verify' });
   return flipped;
 }

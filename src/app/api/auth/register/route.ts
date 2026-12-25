@@ -10,6 +10,7 @@ import { issueVerification } from '@/lib/email-verification';
 import { safeReturn } from '@/lib/safe-return';
 import { sendAdminTelegram, adminBurstAlert } from '@/lib/telegram';
 import { appUrl } from '@/lib/app-url';
+import { trackServerEvent } from '@/lib/track';
 import { BURST_WINDOW_MS, BurstMeter, SIGNUP_BURST_ALERT, SIGNUP_DAY_ALERT, isUndeliverableEmail } from '@/lib/abuse-guard';
 
 const Schema = z.object({
@@ -145,6 +146,8 @@ export async function POST(req: Request) {
     .catch(() => {});
   alertOps(signups, 'signup', '10 minutes');
   alertOps(signupsDay, 'signup', '24 hours');
+  // Analytics funnel: account created (ties this visitor to the new user id).
+  await trackServerEvent('register_submitted', { userId: id, path: '/register' });
   let sent = true;
   if (requireVerification) {
     // The welcome email moves to AFTER verification (confirm route) — the

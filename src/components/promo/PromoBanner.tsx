@@ -19,6 +19,25 @@ function useDismissed(planId: string): [boolean, () => void] {
   return [dismissed, dismiss];
 }
 
+// A trial order placed in this tab: the layout's promo prop is stale until the
+// next full request, so the checkout tells the bar directly.
+let usedInTab: string | null = null;
+const USED_EVENT = 'odatai:promo-used';
+export function markPromoUsed(planId: string) {
+  usedInTab = planId;
+  try { window.dispatchEvent(new Event(USED_EVENT)); } catch { /* no window */ }
+}
+function useUsedInTab(planId: string): boolean {
+  const [used, setUsed] = useState(false);
+  useEffect(() => {
+    const sync = () => setUsed(usedInTab === planId);
+    sync();
+    window.addEventListener(USED_EVENT, sync);
+    return () => window.removeEventListener(USED_EVENT, sync);
+  }, [planId]);
+  return used;
+}
+
 const prePaintHide = (planId: string) =>
   `try{if(localStorage.getItem(${JSON.stringify(PROMO_DISMISS_KEY)})===${JSON.stringify(planId).replace(/</g, '\\u003c')}){document.currentScript.previousElementSibling.hidden=true}}catch(e){}`;
 
@@ -59,7 +78,8 @@ export function AuthPromoRail({ promo }: { promo: ActivePromo }) {
 export function PortalPromoBar({ promo }: { promo: ActivePromo }) {
   const pathname = usePathname();
   const [dismissed, dismiss] = useDismissed(promo.planId);
-  if (pathname.startsWith('/checkout')) return null; // the client is already buying
+  const used = useUsedInTab(promo.planId);
+  if (used || pathname.startsWith('/checkout')) return null; // already bought, or buying now
   return (
     <>
       <div className="promo-bar" data-promo-bar={promo.planId} role="region" aria-label="Trial offer" hidden={dismissed} suppressHydrationWarning>

@@ -11,6 +11,7 @@ import { CRYPTO_MIN_USD, promoCoins } from '@/lib/np-coins';
 import { CompletePaymentActions } from './CompletePaymentActions';
 import { SoldOutModal } from '@/components/client/SoldOutModal';
 import { signalStructural } from '@/lib/nav-history';
+import { markPromoUsed } from '@/components/promo/PromoBanner';
 
 type PlanSummary = { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number; autoRenewDefault: boolean };
 
@@ -141,7 +142,7 @@ export function CheckoutFlow({
   const successUrl = (id: string) => `/checkout?success=${id}${renewOf ? '&renewed=1' : ''}`;
   // A trial purchase makes a full request: the client layout must re-run so
   // the trial bar (computed there) is gone on the pages that follow.
-  const goSuccess = (id: string) => { if (trial) window.location.assign(successUrl(id)); else router.replace(successUrl(id)); };
+  const goSuccess = (id: string) => { if (trial) window.location.replace(successUrl(id)); else router.replace(successUrl(id)); };
 
   async function placeOrder(method: 'balance' | 'crypto' | 'card', opts?: { confirmDuplicate?: boolean }) {
     setBusy(true); setErr(null);
@@ -201,6 +202,7 @@ export function CheckoutFlow({
       }
       if (!r.ok) throw new Error(j.error ?? `Order failed (HTTP ${r.status}) — please try again or contact support.`);
       setOrderId(j.orderId);
+      if (trial) markPromoUsed(plan.id); // the order now holds the one trial
       // Real crypto: the response carries the in-portal payment (address /
       // amount / expiry) — pay right here, settlement arrives via webhook.
       if (j.payment) {

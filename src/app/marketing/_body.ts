@@ -1,6 +1,7 @@
 // Static body of the marketing landing, ported 1:1 (byte-identical) from
 // 'Marketing Site.html' (claude.ai/design 22eeaf81). Dynamic parts are @@tokens@@ filled
-// at render time: @@PROMO@@ (admin announcement), @@SIGNIN@@ (login href), @@PLAN_CARDS@@
+// at render time: @@PROMO@@ (admin announcement), @@PROMO_RAIL@@ (trial banner under
+// the plan cards; the one addition to the ported markup), @@SIGNIN@@ (login href), @@PLAN_CARDS@@
 // (live Plan-driven cards), @@BRAND_WORDMARK@@/@@BRAND_FULL@@ (env-driven brand). The
 // trailing modal <script> is replaced by a useEffect in MarketingView. Legal modal
 // <dialog>s + footer [data-legal] links are kept verbatim.
@@ -447,15 +448,13 @@ const TEMPLATE = `<!-- ============ SHARED LOGO MARK ============ -->
 </dialog>`;
 
 export function renderMarketingBody(opts: { promo: string; promoRail: string; signInHref: string; planCards: string }): string {
+  const slots: Record<string, string> = {
+    PROMO: opts.promo, PROMO_RAIL: opts.promoRail, SIGNIN: opts.signInHref, PLAN_CARDS: opts.planCards,
+    BRAND_WORDMARK, BRAND_FULL,
+  };
   return TEMPLATE
-    .replace('@@SIGNIN@@', () => opts.signInHref)
-    .replace('@@PLAN_CARDS@@', () => opts.planCards)
-    // Brand is env-driven (src/lib/brand.ts) so one codebase serves both market
-    // sites: the logo wordmark (2×) + legal prose read the deployment's brand.
-    .replace(/@@BRAND_WORDMARK@@/g, () => BRAND_WORDMARK)
-    .replace(/@@BRAND_FULL@@/g, () => BRAND_FULL)
-    // Admin-written text goes in LAST, so a token typed into it is never
-    // taken for a template slot.
-    .replace('@@PROMO@@', () => opts.promo)
-    .replace('@@PROMO_RAIL@@', () => opts.promoRail);
+    // ONE pass over the template: text an admin typed (announcement, banner
+    // text) is inserted but never scanned again, so a token inside it cannot
+    // be taken for a slot. Brand is env-driven (src/lib/brand.ts).
+    .replace(/@@(PROMO_RAIL|PROMO|SIGNIN|PLAN_CARDS|BRAND_WORDMARK|BRAND_FULL)@@/g, (_m, k: string) => slots[k]);
 }

@@ -1,6 +1,6 @@
 // Standalone unit test for the promo plan rules (lib/promo.ts, np-coins.ts,
 // lib/expiry.ts trial labels). Run: npx tsx scripts/test-promo.ts
-import { promoInputError, PROMO_FORCED_FIELDS, promoOrderCountsAsUsed, promoUsedWhere, promoQtyOk, promoHeadlineText, PROMO_HEADLINE_MAX } from '../src/lib/promo';
+import { promoBannerVisible, promoCheckoutPath, promoGuestHref, renderPromoRailHtml, PROMO_DISMISS_KEY, promoInputError, PROMO_FORCED_FIELDS, promoOrderCountsAsUsed, promoUsedWhere, promoQtyOk, promoHeadlineText, PROMO_HEADLINE_MAX } from '../src/lib/promo';
 import { CRYPTO_MIN_USD, NP_COINS, PROMO_COINS, PROMO_CRYPTO_FLOOR_USD, promoCoins, cryptoAmountAllowed, cryptoMinCopy } from '../src/lib/np-coins';
 import { expiryInfo, needsRenewal, canRenewNow, trialExpiryLabel } from '../src/lib/expiry';
 
@@ -80,6 +80,37 @@ eq('ended 10 minutes ago', trialExpiryLabel('EXPIRED', expiryInfo(NOW - 10 * MIN
 eq('ended 3 hours ago', trialExpiryLabel('EXPIRED', expiryInfo(NOW - 3 * H, NOW)), 'Ended 3h ago');
 eq('no end date → empty', trialExpiryLabel('PROVISIONING', expiryInfo(null, NOW)), '');
 eq('a trial label never says Expiring / Due / Renew', ['ACTIVE', 'EXPIRED'].flatMap(s => [NOW + 5 * MIN, NOW - 5 * MIN, NOW - 5 * H].map(e => trialExpiryLabel(s, expiryInfo(e, NOW)))).some(l => /Expir|Due|Renew/.test(l)), false);
+
+// ── site banner ────────────────────────────────────────────────────────────
+{
+  const LIVE = new Set(['New York']);
+  const plan = { promo: true, active: true, deletedAt: null, visibility: 'PUBLIC', region: 'New York', availableQuota: 5, capacityState: null };
+  eq('banner: active public promo with seats → shown', promoBannerVisible(plan, LIVE, 0), true);
+  eq('banner: last seat free → shown', promoBannerVisible(plan, LIVE, 4), true);
+  eq('banner: all seats held → hidden', promoBannerVisible(plan, LIVE, 5), false);
+  eq('banner: plan disabled → hidden', promoBannerVisible({ ...plan, active: false }, LIVE, 0), false);
+  eq('banner: plan deleted → hidden', promoBannerVisible({ ...plan, deletedAt: new Date() }, LIVE, 0), false);
+  eq('banner: internal plan → hidden', promoBannerVisible({ ...plan, visibility: 'INTERNAL' }, LIVE, 0), false);
+  eq('banner: location switched off → hidden', promoBannerVisible({ ...plan, region: 'Ohio' }, LIVE, 0), false);
+  eq('banner: marked sold out → hidden', promoBannerVisible({ ...plan, capacityState: 'SOLD_OUT' }, LIVE, 0), false);
+  eq('banner: a normal plan is never a banner', promoBannerVisible({ ...plan, promo: false }, LIVE, 0), false);
+  eq('checkout path', promoCheckoutPath('PLAN-VERI-TRIAL-1H'), '/checkout?plan=PLAN-VERI-TRIAL-1H');
+  eq('guest goes through sign-in with the checkout as return', promoGuestHref('PLAN-VERI-TRIAL-1H'), '/login?return=%2Fcheckout%3Fplan%3DPLAN-VERI-TRIAL-1H');
+  eq('guest link for sign-up', promoGuestHref('P', '/register'), '/register?return=%2Fcheckout%3Fplan%3DP');
+  const html = renderPromoRailHtml({ planId: 'PLAN-VERI-TRIAL-1H', text: 'Try <b>5G</b> & "more"', price: '$1', termLabel: '1 hour' });
+  eq('rail: admin text is escaped', html.includes('Try &lt;b&gt;5G&lt;/b&gt; &amp; &quot;more&quot;'), true);
+  eq('rail: raw admin markup never reaches the page', html.includes('Try <b>5G'), false);
+  eq('rail: the price sits outside the truncating text', /<\/span><\/span><b class="promo-rail__price">— \$1<\/b>/.test(html), true);
+  eq('rail: landing variant sits in the Plans section', html.includes('promo-rail promo-rail--plans'), true);
+  eq('rail: price shown', html.includes('— $1'), true);
+  eq('rail: carries the plan id for the dismiss key', html.includes('data-promo-rail="PLAN-VERI-TRIAL-1H"'), true);
+  eq('rail: links to sign-in with the trial checkout', html.includes('href="/login?return=%2Fcheckout%3Fplan%3DPLAN-VERI-TRIAL-1H"'), true);
+  eq('rail: dismiss key in the pre-paint script', html.includes(JSON.stringify(PROMO_DISMISS_KEY)), true);
+  eq('rail: no "one per account" text on the banner', /one per account/i.test(html), false);
+  const evil = renderPromoRailHtml({ planId: 'X"</script><script>alert(1)', text: 't', price: '$1', termLabel: '1 hour' });
+  eq('rail: a hostile plan id cannot close the script tag', (evil.match(/<\/script>/g) ?? []).length, 1);
+  eq('rail: a hostile plan id cannot break out of the attribute', evil.includes('data-promo-rail="X&quot;'), true);
+}
 
 console.log(`\npromo: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

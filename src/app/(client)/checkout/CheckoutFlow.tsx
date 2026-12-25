@@ -1,5 +1,5 @@
 'use client';
-import { useState, useMemo, useEffect, Fragment, type ReactNode } from 'react';
+import { useState, useMemo, useEffect, useRef, Fragment, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { money } from '@/lib/money';
@@ -12,6 +12,7 @@ import { CompletePaymentActions } from './CompletePaymentActions';
 import { SoldOutModal } from '@/components/client/SoldOutModal';
 import { signalStructural } from '@/lib/nav-history';
 import { markPromoUsed } from '@/components/promo/PromoBanner';
+import { track } from '@/lib/track-client';
 
 type PlanSummary = { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number; autoRenewDefault: boolean };
 
@@ -135,6 +136,28 @@ export function CheckoutFlow({
     const url = `${cartPath}&step=${urlStep}`;
     window.history.replaceState(window.history.state, '', url);
   }, [renewOf, cartPath, step]);
+
+  // First-party tracking (admin → Analytics): checkout opened once per
+  // mount, each wizard step, each payment-method pick, and any error shown.
+  // Refs keep React's dev double-mount from counting twice.
+  const trackedOpen = useRef(false);
+  const trackedStep = useRef<string | null>(null);
+  useEffect(() => {
+    if (trackedOpen.current) return;
+    trackedOpen.current = true;
+    track('checkout_opened', { duration, qty, plan: plan.id, trial: !!trial, renewal: !!renewOf });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (trackedStep.current === step) return;
+    trackedStep.current = step;
+    track('checkout_step', { step, trial: !!trial, renewal: !!renewOf });
+  }, [step, trial, renewOf]);
+  useEffect(() => { if (err) track('error_shown', { message: err, where: 'checkout' }); }, [err]);
+  const chooseMethod = (m: 'crypto' | 'balance' | 'card') => {
+    if (m !== paymentMethod) track('payment_method_chosen', { method: m, trial: !!trial, renewal: !!renewOf });
+    setPaymentMethod(m);
+  };
 
   // Addressable confirmation URL (trace find #3/#8): instant + settled crypto
   // land here instead of transient wizard state, so reload/Back shows the
@@ -455,7 +478,7 @@ export function CheckoutFlow({
               <div className="panel-body">
                 {cryptoOffered && (
                   <>
-                    <PayRow icon={<IconBitcoin />} selected={paymentMethod === 'crypto'} onClick={() => setPaymentMethod('crypto')}
+                    <PayRow icon={<IconBitcoin />} selected={paymentMethod === 'crypto'} onClick={() => chooseMethod('crypto')}
                       title="Crypto" caption={trial ? <>Order activates after on-chain confirmation. Only the coins that accept an amount this small are offered.</> : <>Order activates after on-chain confirmation.</>} />
                     {paymentMethod === 'crypto' && (
                       <CoinSelect totalUsd={total} value={payCoin} onChange={setPayCoin}
@@ -463,9 +486,9 @@ export function CheckoutFlow({
                     )}
                   </>
                 )}
-                <PayRow icon={<IconWallet />} selected={paymentMethod === 'balance'} disabled={!balanceOk} onClick={() => setPaymentMethod('balance')}
+                <PayRow icon={<IconWallet />} selected={paymentMethod === 'balance'} disabled={!balanceOk} onClick={() => chooseMethod('balance')}
                   title="Account balance" caption={<>Your balance: <strong>{money(balance)}</strong>{!balanceOk && <> · <Link href={depositLink}>Add funds</Link></>}</>} />
-                {allowCard && <PayRow icon={<IconCard />} selected={paymentMethod === 'card'} onClick={() => setPaymentMethod('card')}
+                {allowCard && <PayRow icon={<IconCard />} selected={paymentMethod === 'card'} onClick={() => chooseMethod('card')}
                   title="Card · Visa •• 4242" caption={<>Mock card — instant activation in this prototype.</>} />}
                 {belowMin && (
                   <div className="t-note" style={{ color: 'var(--warning)', marginTop: 10 }}>

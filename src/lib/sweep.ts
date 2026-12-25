@@ -21,6 +21,8 @@ import { runUpstreamResets } from './upstream/reset';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, shouldRemindResets, formatResetReminder, type SweepError } from './sweep-guard';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
 import { maskEmail } from './auth-audit';
+import { purgeOldTrackEvents } from './track';
+import { TRACK_RETENTION_DAYS, TRACK_PURGE_BATCH } from './track-events';
 
 /**
  * The system's only time-driven job (audit B-1). Idempotent — safe to run at any
@@ -93,6 +95,8 @@ export type SweepResult = {
   dutiesCleared: number;
   purgedAccounts: number;
   upstreamResets: number;
+  // Behaviour-tracking rows past TRACK_RETENTION_DAYS deleted (step 7).
+  purgedEvents?: number;
   // Steps / rows that threw in this run (LC-05). They were skipped, the rest
   // of the run completed; the next run retries them.
   errors: number;
@@ -823,18 +827,27 @@ export async function runSweep(): Promise<SweepResult> {
       }
     });
 
-    // ── 7. Credential reset of released proxies at the provider ─────────────
+    // ── 7. Behaviour tracking retention ────────────────────────────────────
+    //   Analytics events (track_events) are kept TRACK_RETENTION_DAYS, then
+    //   deleted oldest-first in bounded batches so one run never holds a long
+    //   lock; a backlog drains over the following runs.
+    let purgedEvents = 0;
+    await guard('7 purge tracking events', null, async () => {
+      purgedEvents = await purgeOldTrackEvents(now, TRACK_RETENTION_DAYS, TRACK_PURGE_BATCH);
+    });
+
+    // ── 8. Credential reset of released proxies at the provider ─────────────
     //   A released proxy waits as RELEASED (no picker sells it) until its
     //   password and rotation link were changed at Xgodo and its sessions cut
     //   (lib/upstream/reset.ts). External HTTP, outside every transaction; a
     //   provider outage only leaves the proxies waiting and is reported here.
     //   Runs whether or not the switch is on: the switch gates NEW releases,
     //   resets already pending must still finish.
-    await guard('7 upstream reset', null, async () => {
+    await guard('8 upstream reset', null, async () => {
       const r = await runUpstreamResets();
       upstreamResets = r.done;
-      for (const f of r.failed) errors.push({ step: '7 upstream reset', id: f.proxyId, message: (f.final ? 'NOT retried, needs an admin — ' : '') + (f.message ?? 'reset failed') });
-      if (r.blocked) errors.push({ step: '7 upstream reset', id: null, message: r.blocked });
+      for (const f of r.failed) errors.push({ step: '8 upstream reset', id: f.proxyId, message: (f.final ? 'NOT retried, needs an admin — ' : '') + (f.message ?? 'reset failed') });
+      if (r.blocked) errors.push({ step: '8 upstream reset', id: null, message: r.blocked });
       // Proxies that wait for a person are a standing state, not an error of
       // this run: own reminder, own pace (sweep-guard.ts). The marker is set
       // only by a delivered message.
@@ -847,6 +860,7 @@ export async function runSweep(): Promise<SweepResult> {
 
     return {
       ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts, upstreamResets,
+      ...(purgedEvents ? { purgedEvents } : {}),
       errors: errors.length, ...(errors.length ? { errorDetail: errors.slice(0, 20) } : {}),
     };
   } catch (err) {
@@ -885,7 +899,7 @@ export function startSweepLoop() {
   const tick = () => {
     runSweep()
       .then(r => {
-        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.purgedAccounts || r.errors) {
+        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.purgedAccounts || r.upstreamResets || r.purgedEvents || r.errors) {
           console.log('[sweep]', JSON.stringify(r));
         }
       })

@@ -17,6 +17,7 @@ import { renewalBaseMs, consumeRenewalDiscountCycle } from './renewal';
 import { planTermMs, isPromoPlan } from './plan-term';
 import { retryAutoRenewAfterTopUp } from './auto-renew';
 import { applyCustomExpiry } from './new-order-policy';
+import { trackServerEvent } from './track';
 
 export type SettleResult =
   | { ok: true; already: true }
@@ -308,6 +309,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
       throw e;
     }
     await sendEmail({ to: clientEmail, ...orderRenewedEmail(order.id, newExpiry ? fmtDate(newExpiry) : (reproShort ? 'starts when your proxies are assigned' : fmtDate(now))) });
+    await trackServerEvent('payment_confirmed', { userId: clientId, props: { kind: 'renewal', amount: Number(payment.gross), usd: Number(payment.gross), qty: order.qty, duration: order.plan.durationDays, plan: order.planId, renewal: true, method: String(payment.method ?? ''), via } });
     return { ok: true, kind: 'renewal' };
   }
 
@@ -432,6 +434,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     adminUrl: appUrl(`/admin/orders/${order.id}`),
     via,
   }));
+  await trackServerEvent('payment_confirmed', { userId: order.clientId, props: { kind: 'order', amount: Number(order.amount), usd: Number(order.amount), qty: order.qty, duration: order.plan.durationDays, plan: order.planId, trial: isPromoPlan(order.plan), method: String(payment.method ?? ''), via } });
   return { ok: true, kind: 'order' };
 }
 

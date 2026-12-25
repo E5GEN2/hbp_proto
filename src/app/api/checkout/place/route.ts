@@ -14,6 +14,7 @@ import { debitBalance, InsufficientBalance } from '@/lib/balance';
 import { npEnabled, npCreatePayment, npCoin, CRYPTO_MIN_USD, type NpDirectPayment } from '@/lib/nowpayments';
 import { cryptoAmountAllowed, cryptoMinCopy } from '@/lib/np-coins';
 import { planTermMs } from '@/lib/plan-term';
+import { trackServerEvent } from '@/lib/track';
 import { isPromoPlan, promoQtyOk, promoUsedWhere, PROMO_USED_COPY, PROMO_QTY_COPY } from '@/lib/promo';
 import { reprovisionRenewedOrder } from '@/lib/transitions';
 import { loadTierGraceHours, renewalClosed, effectiveGraceHours } from '@/lib/grace';
@@ -456,6 +457,13 @@ export async function POST(req: Request) {
 
   if (adminAlert) await sendAdminTelegram(adminAlert);
 
+  // Analytics funnel (never throws). Instant methods are paid right here;
+  // crypto is confirmed later by settle-payment.
+  const trackProps = { kind: 'order', method: paymentMethod, amount: total, usd: total, qty, duration: plan.durationDays, plan: plan.id, trial: promo };
+  await trackServerEvent('payment_placed', { userId, path: '/checkout', props: trackProps });
+  if (promo) await trackServerEvent('trial_started', { userId, path: '/checkout', props: trackProps });
+  if (isInstant) await trackServerEvent('payment_confirmed', { userId, path: '/checkout', props: { ...trackProps, via: paymentMethod } });
+
   return NextResponse.json({ ok: true, orderId, ...(npPay ? { payment: payPanelPayload(paymentId, npPay) } : {}) });
 }
 
@@ -765,6 +773,10 @@ async function handleRenewal({ renewOf, userId, userBalance, paymentMethod, coin
     }
     throw e;
   }
+
+  const trackProps = { kind: 'renewal', method: paymentMethod, amount: total, usd: total, qty: order.qty, duration: order.plan.durationDays, plan: order.planId, renewal: true };
+  await trackServerEvent('payment_placed', { userId, path: '/checkout', props: trackProps });
+  if (isInstant) await trackServerEvent('payment_confirmed', { userId, path: '/checkout', props: { ...trackProps, via: paymentMethod } });
 
   return NextResponse.json({ ok: true, orderId: order.id, renewed: isInstant, ...(npPay ? { payment: payPanelPayload(paymentId, npPay) } : {}) });
 }

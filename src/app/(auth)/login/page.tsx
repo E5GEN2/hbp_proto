@@ -5,13 +5,16 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { getSession } from 'next-auth/react';
 import { safeReturn } from '@/lib/safe-return';
+import { acquisitionTag } from '@/lib/acquisition';
 
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
   const ret = safeReturn(params.get('return')) ?? '/';
   const fromSite = params.get('from') === 'site';
-  const carry = fromSite ? '&from=site' : '';
+  const src = acquisitionTag(params.get('src'));
+  // ?src= rides along to Create account, so a visitor who lands on sign-in first keeps their source tag.
+  const carry = `${fromSite ? '&from=site' : ''}${src ? `&src=${src}` : ''}`;
   const registerHref = `/register?return=${encodeURIComponent(ret)}${carry}`;
   const forgotHref = `/forgot${fromSite ? '?from=site' : ''}`;
   const justReset = params.get('reset') === '1';

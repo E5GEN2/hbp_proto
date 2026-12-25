@@ -822,6 +822,38 @@ model Log {
 // ─── SYSTEM SETTINGS ───────────────────────────────────────────────────────
 
 // Flexible KV bucket for system flags, grace rules, payment provider toggles, etc.
+// ─── BEHAVIOUR TRACKING (first-party) ───────────────────────────────────────
+// One row per page view / key action on the landing, auth pages and client
+// portal (src/lib/track-events.ts is the allowlist; POST /api/track and the
+// server hooks write it). visitorId = anonymous first-party cookie, joined to
+// userId once signed in; sessionId = 30-minute idle session cookie. No FK to
+// users on purpose: rows outlive purged accounts until the retention sweep
+// (TRACK_RETENTION_DAYS) deletes them. Never holds emails, passwords, proxy
+// credentials, IPs or query strings.
+model TrackEvent {
+  id          String   @id @default(cuid())
+  createdAt   DateTime @default(now())
+  name        String
+  visitorId   String
+  sessionId   String
+  userId      String?
+  path        String
+  referrer    String?
+  src         String?
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  device      String?
+  country     String?
+  props       Json?
+
+  @@index([createdAt])
+  @@index([name, createdAt])
+  @@index([visitorId, createdAt])
+  @@index([userId, createdAt])
+  @@map("track_events")
+}
+
 model SystemSetting {
   key       String   @id
   value     Json

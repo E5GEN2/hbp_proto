@@ -5,7 +5,7 @@
 import { prisma } from '../prisma';
 import {
   xgodoRef, xgodoRotateUrl, nextResetStep, resetDoneData, resetDue, resetLeased, resetQueueWhere,
-  RESET_COPY, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS, RESET_DONE, xgodoLinkId,
+  RESET_COPY, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS, RESET_DONE, RESET_FAST_ATTEMPTS, xgodoLinkId,
 } from './reset-rules';
 import * as X from './xgodo';
 
@@ -49,7 +49,7 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
   // Every write of this run carries the claim: it changes nothing once the
   // run lost the proxy.
   const mine = { id: proxyId, upstreamResetPending: true, upstreamResetClaimedAt: now };
-  let claimed = false;
+  let claimed = false; let attempts = 0;
   const save = async (data: Parameters<typeof prisma.proxy.updateMany>[0]['data']) => {
     const r = await prisma.proxy.updateMany({ where: mine, data });
     if (r.count === 0) throw new LostClaim();
@@ -76,9 +76,13 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     if (claim.count === 0) return out('running');
     claimed = true;
 
+    attempts = p.upstreamResetAttempts + 1;
     const ref = xgodoRef(p);
-    if (!ref) return await fail(RESET_COPY.notLinked, true);
-    if (!X.xgodoConfigured()) return await fail(RESET_COPY.noToken, false, true);
+    // Every provider step is already saved (a run died on the closing
+    // write): nothing to ask the provider, only close.
+    const allDone = nextResetStep(p.upstreamResetStep) === null;
+    if (!ref && !allDone) return await fail(RESET_COPY.notLinked, true);
+    if (!X.xgodoConfigured() && !allDone) return await fail(RESET_COPY.noToken, false, true);
 
     const deadline = now.getTime() + RESET_RUN_BUDGET_MS;
     const inTime = () => { if (Date.now() > deadline) throw new X.XgodoError('The reset run took too long and was stopped; it continues on the next run.', 0, true); };
@@ -92,55 +96,70 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     // sessions works on the phone), and the proxy must have a rotation link.
     // Then the previous client's allowed IPs at the provider are removed.
     // All of it is safe to repeat.
-    inTime();
-    const conn = (opts.connections ?? await X.listConnections()).find(c => c.connectionId === ref.connectionId);
-    if (!conn) throw new FinalError(`Xgodo has no connection ${ref.connectionId} on this account.`);
-    if (!conn.deviceId) throw new FinalError(`Xgodo connection ${ref.connectionId} is not attached to a phone. Attach it at Xgodo, then press Retry.`);
-    if (conn.deviceId !== deviceId) { deviceId = conn.deviceId; await save({ upstreamDeviceId: deviceId }); }
-    if (!ref.linkId) throw new FinalError(RESET_COPY.noLink);
-    inTime();
-    for (const ip of await X.listWhitelist(ref.connectionId)) { inTime(); await X.removeWhitelist(ref.connectionId, ip); }
-
-    let linkId = ref.linkId;
-    for (let s = nextResetStep(step); s; s = nextResetStep(step)) {
+    let linkId = '';
+    if (ref && !allDone) {
       inTime();
-      if (s === 'password') {
-        const password = await X.rotatePassword(ref.connectionId);
-        await save({ password, passwordRotatedAt: new Date(), upstreamResetStep: step + 1 });
-        await note(`Password changed at Xgodo by the credential reset (step 1 of ${RESET_DONE})`);
-      } else if (s === 'link') {
-        let link: { id: string; url: string; deviceId: string | null };
-        try { link = await X.rotateLink(linkId); }
-        catch (e) {
-          // The link id is replaced on every rotation. 404 = it was replaced
-          // and the answer never reached us; only a person can find the new one.
-          if (e instanceof X.XgodoError && e.status === 404) throw new FinalError(RESET_COPY.linkGone);
-          throw e;
+      const conn = (opts.connections ?? await X.listConnections()).find(c => c.connectionId === ref.connectionId);
+      if (!conn) throw new FinalError(`Xgodo has no connection ${ref.connectionId} on this account.`);
+      if (!conn.deviceId) throw new FinalError(`Xgodo connection ${ref.connectionId} is not attached to a phone. Attach it at Xgodo, then press Retry.`);
+      if (conn.deviceId !== deviceId) { deviceId = conn.deviceId; await save({ upstreamDeviceId: deviceId }); }
+      if (!ref.linkId) throw new FinalError(RESET_COPY.noLink);
+      inTime();
+      for (const ip of await X.listWhitelist(ref.connectionId)) { inTime(); await X.removeWhitelist(ref.connectionId, ip); }
+
+      linkId = ref.linkId;
+      for (let s = nextResetStep(step); s; s = nextResetStep(step)) {
+        inTime();
+        if (s === 'password') {
+          const password = await X.rotatePassword(ref.connectionId);
+          await save({ password, passwordRotatedAt: new Date(), upstreamResetStep: step + 1 });
+          await note(`Password changed at Xgodo by the credential reset (step 1 of ${RESET_DONE})`);
+        } else if (s === 'link') {
+          // Changing a link kills the old one at once. A link that another
+          // proxy also has saved is somebody's mistake: stop before it dies.
+          const twin = await prisma.proxy.findFirst({ where: { rotationUrl: p.rotationUrl, id: { not: proxyId } }, select: { id: true } });
+          if (twin) throw new FinalError(`${RESET_COPY.sharedLink} (${twin.id}). A rotation link belongs to one phone; the system did not change it. Save the right link on each proxy with Edit, then press Retry.`);
+          let link: { id: string; url: string; deviceId: string | null };
+          try { link = await X.rotateLink(linkId); }
+          catch (e) {
+            // The link id is replaced on every rotation. 404 = it was replaced
+            // and the answer never reached us; only a person can find the new one.
+            if (e instanceof X.XgodoError && e.status === 404) throw new FinalError(RESET_COPY.linkGone);
+            throw e;
+          }
+          const url = xgodoRotateUrl(link.id);
+          if (xgodoLinkId(url) !== link.id) throw new X.XgodoError('Xgodo links/rotate: the new link id has an unknown shape', 200, false);
+          // The old link is dead from here. The new one is kept only when the
+          // provider says it belongs to THIS proxy's phone: an IP change
+          // through a link of another phone would cut nothing here.
+          if (link.deviceId && link.deviceId !== deviceId) {
+            // Not this proxy's link: it must not stay here (it changes another
+            // phone's IP). The step stays open; with no link saved, a Retry
+            // changes nothing until an admin saved the right one.
+            await save({ rotationUrl: null });
+            await note(`The rotation link saved on this proxy belonged to another phone at Xgodo (device ${link.deviceId}); it was replaced there and removed from this proxy`);
+            throw new FinalError(RESET_COPY.wrongPhone);
+          }
+          await save({ rotationUrl: url });
+          // No device in the answer = not verified. Fail closed; the step stays open.
+          if (!link.deviceId) throw new FinalError(RESET_COPY.unknownPhone);
+          await save({ upstreamResetStep: step + 1 });
+          linkId = link.id;
+          await note(`Rotation link changed at Xgodo by the credential reset (step 2 of ${RESET_DONE})`);
+        } else {
+          // The cut. Sessions opened with the old password are still alive; an
+          // IP change of the phone ends all of them, and the old password
+          // cannot open a new one. Repeating it is harmless.
+          try { await X.triggerRotation(linkId); }
+          catch (e) {
+            if (!(e instanceof X.XgodoError)) throw e;
+            if (e.status === 404) throw new FinalError(RESET_COPY.linkGone);
+            throw new RetryLater(`${e.message}. The password and the link are already new; sessions the previous client holds open are not cut yet.`);
+          }
+          await save({ ipRotatedAt: new Date(), upstreamResetStep: step + 1 });
         }
-        const url = xgodoRotateUrl(link.id);
-        if (xgodoLinkId(url) !== link.id) throw new X.XgodoError('Xgodo links/rotate: the new link id has an unknown shape', 200, false);
-        // The old link is dead from here: save the new one first, whatever it is.
-        await save({ rotationUrl: url });
-        // A link of another phone would change the wrong phone's IP and cut
-        // nothing here. The step stays open: after an admin saved the right
-        // link, a retry changes and checks that one.
-        if (link.deviceId && link.deviceId !== deviceId) throw new FinalError(RESET_COPY.wrongPhone);
-        await save({ upstreamResetStep: step + 1 });
-        linkId = link.id;
-        await note(`Rotation link changed at Xgodo by the credential reset (step 2 of ${RESET_DONE})`);
-      } else {
-        // The cut. Sessions opened with the old password are still alive; an
-        // IP change of the phone ends all of them, and the old password
-        // cannot open a new one. Repeating it is harmless.
-        try { await X.triggerRotation(linkId); }
-        catch (e) {
-          if (!(e instanceof X.XgodoError)) throw e;
-          if (e.status === 404) throw new FinalError(RESET_COPY.linkGone);
-          throw new RetryLater(`${e.message}. The password and the link are already new; sessions the previous client holds open are not cut yet.`);
-        }
-        await save({ ipRotatedAt: new Date(), upstreamResetStep: step + 1 });
+        step++;
       }
-      step++;
     }
 
     // Done. Back to the pool only when the release asked for it AND nobody
@@ -167,7 +186,9 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     if (e instanceof LostClaim) return out('running');
     try {
       if (e instanceof FinalError) return await fail(e.message, true);
-      if (e instanceof RetryLater) return await fail(e.message, false);
+      // After the fast retries a person must hear about it: the proxy joins
+      // the "waits for an admin" reminder. Retry on its page still works.
+      if (e instanceof RetryLater) return await fail(e.message, attempts >= RESET_FAST_ATTEMPTS);
       if (e instanceof X.XgodoError) return await fail(e.message, !e.retryable && e.status !== 401, isOutage(e));
       return await fail(`Reset failed: ${(e as Error)?.message || 'unknown error'}`, false);
     } catch { return out('failed', { message: 'Reset failed' }); }

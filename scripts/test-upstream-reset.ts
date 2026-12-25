@@ -86,12 +86,13 @@ eq('reset before the last rental → reset first', needsResetBeforePool(rel, new
 eq('reset after the last rental → may return', needsResetBeforePool(rel, new Date(rel.getTime() + 1)), false);
 
 // ── what an admin may do by hand ───────────────────────────────────────────
-eq('not an Xgodo proxy → the admin closes it; no override needed', manualOptions({ xgodo: false, canRun: false, step: 0 }), { close: true, handover: false, override: false });
-eq('Xgodo, untouched, token set → admin may change the password, system does the rest; override exists', manualOptions({ xgodo: true, canRun: true, step: 0 }), { close: false, handover: true, override: true });
-eq('Xgodo, system already changed the password → no handover (nothing to change by hand)', [1, 2].map(step => manualOptions({ xgodo: true, canRun: true, step }).handover), [false, false]);
-eq('Xgodo is NEVER a plain close — whatever the token state (a detached proxy must not reach the pool by a click)', [0, 1, 2].flatMap(step => [true, false].map(canRun => manualOptions({ xgodo: true, canRun, step }).close)), Array(6).fill(false));
-eq('Xgodo without a token → only the override (stays released)', manualOptions({ xgodo: true, canRun: false, step: 2 }), { close: false, handover: false, override: true });
-eq('the system already worked on it, then an Edit made it look non-Xgodo → still no plain close, no handover', [1, 2].map(step => manualOptions({ xgodo: false, canRun: false, step })), Array(2).fill({ close: false, handover: false, override: true }));
+eq('not an Xgodo proxy → the admin closes it; no override needed', manualOptions({ xgodo: false, canRun: false, step: 0, hasLink: true }), { close: true, handover: false, override: false });
+eq('Xgodo, untouched, token set → admin may change the password, system does the rest; override exists', manualOptions({ xgodo: true, canRun: true, step: 0, hasLink: true }), { close: false, handover: true, override: true });
+eq('Xgodo, system already changed the password → no handover (nothing to change by hand)', [1, 2].map(step => manualOptions({ xgodo: true, canRun: true, step, hasLink: true }).handover), [false, false]);
+eq('Xgodo is NEVER a plain close — whatever the token state (a detached proxy must not reach the pool by a click)', [0, 1, 2].flatMap(step => [true, false].map(canRun => manualOptions({ xgodo: true, canRun, step, hasLink: true }).close)), Array(6).fill(false));
+eq('Xgodo without a rotation link → no handover (the system could not do the rest), override stays', manualOptions({ xgodo: true, canRun: true, step: 0, hasLink: false }), { close: false, handover: false, override: true });
+eq('Xgodo without a token → only the override (stays released)', manualOptions({ xgodo: true, canRun: false, step: 2, hasLink: true }), { close: false, handover: false, override: true });
+eq('the system already worked on it, then an Edit made it look non-Xgodo → still no plain close, no handover', [1, 2].map(step => manualOptions({ xgodo: false, canRun: false, step, hasLink: true })), Array(2).fill({ close: false, handover: false, override: true }));
 
 // ── a rotation link that would silently unlink the proxy ───────────────────
 eq('canonical link ok', xgodoLinkShapeError(`https://xgodo.com/ip-rotate/${LINK}`), null);
@@ -207,7 +208,10 @@ eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', 
     const r = rot; return { ok: r.ok, status: r.status, text: async () => r.body };
   };
   eq('IP change: success answer → done', await rejects(() => X.triggerRotation(LINK)), null);
-  eq('IP change goes to the canonical Xgodo link in production, whatever the override; no token, no body, no redirect followed', [gets[0].url, 'headers' in gets[0].init, 'body' in gets[0].init, gets[0].init.redirect], [`https://xgodo.com/ip-rotate/${LINK}`, false, false, 'error']);
+  eq('IP change goes to the canonical Xgodo link in production, whatever the override; no token, no body, no redirect followed', [gets[0].url, 'headers' in gets[0].init, 'body' in gets[0].init, gets[0].init.redirect], [`https://xgodo.com/ip-rotate/${LINK}`, false, false, 'manual']);
+  rot = { ok: false, status: 302, body: '' };
+  const r302 = await rejects(() => X.triggerRotation(LINK));
+  eq('IP change: a redirect is not followed and is NOT a cut', [r302?.status, r302?.retryable, /redirect/.test(r302?.message ?? '')], [302, true, true]);
   rot = { ok: false, status: 404, body: '{"success":false,"message":"Device not found"}' };
   const r404 = await rejects(() => X.triggerRotation(LINK));
   eq('IP change: 404 = the link is gone → not retried', [r404?.status, r404?.retryable], [404, false]);

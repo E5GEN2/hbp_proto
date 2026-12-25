@@ -101,7 +101,7 @@ export async function triggerRotation(linkId: string): Promise<void> {
   const origin = o && process.env.NODE_ENV !== 'production' ? new URL(o).origin : 'https://xgodo.com';
   let res: Response;
   try {
-    res = await fetch(`${origin}/ip-rotate/${encodeURIComponent(linkId)}`, { signal: AbortSignal.timeout(ROTATE_TIMEOUT_MS), cache: 'no-store', redirect: 'error' });
+    res = await fetch(`${origin}/ip-rotate/${encodeURIComponent(linkId)}`, { signal: AbortSignal.timeout(ROTATE_TIMEOUT_MS), cache: 'no-store', redirect: 'manual' });
   } catch (e) {
     throw new XgodoError(`Xgodo IP change: no answer (${(e as Error)?.name || 'network error'})`, 0, true);
   }
@@ -109,6 +109,8 @@ export async function triggerRotation(linkId: string): Promise<void> {
   try { json = JSON.parse(await res.text()); } catch { /* not JSON */ }
   const ok = res.ok && !!json && typeof json === 'object' && json.success === true;
   if (ok) return;
+  // A redirect is never followed: the link is a credential and goes to Xgodo only.
+  if (res.status >= 300 && res.status < 400) throw new XgodoError(`Xgodo IP change: HTTP ${res.status} — the link address answers with a redirect; the portal does not follow it`, res.status, true);
   const msg = String(json?.message ?? json?.msg ?? json?.error ?? '').slice(0, 160);
   // 404 = the link does not exist (any more). Everything else — the phone is
   // offline, a cool-down, a server error — may pass: keep trying.

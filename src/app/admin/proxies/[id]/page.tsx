@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
-import { resetState, xgodoRef, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
+import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
@@ -41,7 +41,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   };
   const resetNext = nextResetStep(proxy.upstreamResetStep);
   const resetCanRun = resetLinked && xgodoConfigured();
-  const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep });
+  const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep, hasLink: !!xgodoLinkId(proxy.rotationUrl) });
   // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.
   const resetBad = reset === 'failed' || (reset === 'pending' && !resetCanRun);
 

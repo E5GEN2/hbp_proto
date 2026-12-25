@@ -295,6 +295,22 @@ export function depositConfirmedEmail(amount: string, newBalance: string) {
 // to balance rather than auto-applied (it could double-extend an order that was
 // renewed meanwhile). Say so plainly — an order-agnostic "top-up confirmed" mail
 // would read as an unsolicited deposit for an order that looks un-renewed.
+// A second payment landed on a TRIAL order that was already paid (the client
+// asked for a fresh address and paid both). A trial is not renewed, so the
+// money is on the balance — and the mail must not say "renew".
+export function trialExtraChargeCreditedEmail(amount: string, newBalance: string, orderId: string) {
+  return {
+    subject: 'Your payment was added to your balance',
+    html: shell(
+      'Payment credited to your balance',
+      p(`We received a second payment of <strong>${amount}</strong> for trial order <strong>${orderId}</strong>, which was already paid. A trial is not renewed, so we added this payment to your account balance. New balance: <strong>${newBalance}</strong>.`) +
+      p('You can use it for a regular plan whenever you are ready.') +
+      cta('Browse plans', appUrl('/catalog')),
+    ),
+    text: `We received a second payment of ${amount} for trial order ${orderId}, which was already paid. It was added to your balance (new balance ${newBalance}). Use it for a regular plan: ${appUrl('/catalog')}`,
+  };
+}
+
 export function lateRenewalCreditedEmail(amount: string, newBalance: string, orderId: string) {
   return {
     subject: 'Your payment was added to your balance',

@@ -59,6 +59,33 @@ export function formatSweepAlert(errors: SweepError[]): string {
   return [head, ...lines, ...more, tail].join('\n');
 }
 
+// Proxies that are out of sale until a PERSON acts (a credential reset the
+// system cannot do) are not errors of a run: they get their own reminder,
+// outside the error alert and its throttle. Sent at once when the number
+// grows, then every RESET_REMINDER_MS while any wait.
+export const RESET_REMINDER_MS = 3 * 3_600_000;
+
+export function shouldRemindResets(last: { ids: string[]; at: number } | null, ids: string[], nowMs: number): boolean {
+  if (ids.length === 0) return false;
+  if (!last) return true;
+  // A proxy that was not in the last delivered message → tell at once.
+  const known = new Set(last.ids);
+  return ids.some(id => !known.has(id)) || nowMs - last.at >= RESET_REMINDER_MS;
+}
+
+export function formatResetReminder(manualIds: string[], noTokenIds: string[]): string {
+  const list = (ids: string[]) => `${ids.slice(0, 10).map(esc).join(', ')}${ids.length > 10 ? '…' : ''}`;
+  const lines: string[] = ['🔑 <b>Proxies out of sale: credential reset needs a person</b>'];
+  if (manualIds.length) {
+    lines.push(`• ${manualIds.length} ${manualIds.length === 1 ? 'proxy waits' : 'proxies wait'} for an admin (the system does not retry these): ${list(manualIds)}`);
+  }
+  if (noTokenIds.length) {
+    lines.push(`• ${noTokenIds.length} Xgodo ${noTokenIds.length === 1 ? 'proxy waits' : 'proxies wait'} because XGODO_API_TOKEN is not set on the server: ${list(noTokenIds)}`);
+  }
+  lines.push('Admin → Proxies → Reset queue. This reminder repeats every 3 hours while any wait.');
+  return lines.join('\n');
+}
+
 /** `take` consecutive items of `xs`, starting at `turn` and wrapping round. */
 export function rotate<T>(xs: T[], take: number, turn: number): T[] {
   if (xs.length <= take) return xs;

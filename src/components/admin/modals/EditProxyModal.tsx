@@ -37,7 +37,7 @@ export function EditProxyModal({
     if (url && !/^https?:\/\//i.test(url)) { setErr('Rotation URL must start with http:// or https://.'); return; }
     start(async () => {
       try {
-        await updateProxyCredentialsAction(proxyId, { password: pw, rotationUrl: url || null });
+        await updateProxyCredentialsAction(proxyId, { password: pw, rotationUrl: url || null, loaded: { password: initial.password, rotationUrl: initial.rotationUrl ?? null } });
         toast('Proxy saved', proxyId, 'success');
         onClose();
         router.refresh();

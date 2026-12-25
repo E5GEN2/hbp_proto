@@ -1,0 +1,110 @@
+// Xgodo v2 Client API — the calls the portal needs. Server only.
+// Docs: https://xgodo.com/docs (text mirror /docs/llm.txt), read 2026-12-25.
+// One Bearer token per Xgodo account, with full account rights: it lives only
+// in the XGODO_API_TOKEN env variable. Nothing here logs a password, a token
+// or a rotation link.
+
+const LIVE_BASE = 'https://xgodo.com/api/v2';
+// A local stand may point the driver at a mock server. Never in production:
+// the account token must not go anywhere but Xgodo.
+function base(): string {
+  const o = process.env.XGODO_API_BASE;
+  return o && process.env.NODE_ENV !== 'production' ? o : LIVE_BASE;
+}
+const TIMEOUT_MS = 15_000;
+
+export class XgodoError extends Error {
+  constructor(message: string, readonly status: number, readonly retryable: boolean) { super(message); }
+}
+
+export function xgodoConfigured(): boolean {
+  return !!process.env.XGODO_API_TOKEN;
+}
+
+async function call<T>(path: string, body: Record<string, unknown>, opts: { voidAnswer?: boolean } = {}): Promise<T> {
+  const token = process.env.XGODO_API_TOKEN;
+  if (!token) throw new XgodoError('XGODO_API_TOKEN is not set', 0, true);
+  let res: Response;
+  try {
+    res = await fetch(`${base()}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      cache: 'no-store',
+    });
+  } catch (e) {
+    throw new XgodoError(`Xgodo ${path}: no answer (${(e as Error)?.name || 'network error'})`, 0, true);
+  }
+  let json: Record<string, unknown> | null = null;
+  let empty = false;
+  try {
+    const text = await res.text();
+    empty = text.trim() === '';
+    if (!empty) json = JSON.parse(text);
+  } catch { /* not JSON */ }
+  if (!res.ok || json?.success === false) {
+    // The provider's own message is short text; keep it, bounded.
+    const msg = String(json?.message ?? json?.msg ?? json?.error ?? '').slice(0, 160);
+    throw new XgodoError(`Xgodo ${path}: HTTP ${res.status}${msg ? ` — ${msg}` : ''}`, res.status, res.status >= 500 || res.status === 429);
+  }
+  // A 2xx answer that is not a JSON object (an interstitial or maintenance
+  // page served with 200) is NOT a success: nothing proves the call happened.
+  // The docs show no answer body for the calls that return nothing
+  // (attach, detach, whitelist remove): an EMPTY 2xx is their success.
+  if (empty && opts.voidAnswer) return {} as T;
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    throw new XgodoError(`Xgodo ${path}: HTTP ${res.status} without a JSON answer`, 0, true);
+  }
+  return json as T;
+}
+
+export type XgodoConnection = {
+  connectionId: string; deviceId: string | null;
+  authMode?: string; whitelistCount?: number;
+};
+
+/** Every proxy connection of the account. The answer also carries each
+ *  password; it is dropped here on purpose. */
+export async function listConnections(): Promise<XgodoConnection[]> {
+  const j = await call<{ connections?: Record<string, unknown>[] }>('/devices/connections/list', {});
+  return (j.connections ?? []).map(c => ({
+    connectionId: String(c.connectionId), deviceId: c.deviceId ? String(c.deviceId) : null,
+    authMode: typeof c.authMode === 'string' ? c.authMode : undefined, whitelistCount: typeof c.whitelistCount === 'number' ? c.whitelistCount : undefined,
+  }));
+}
+
+/** New password, chosen by Xgodo. Open sessions keep the old one until they
+ *  close — see detach/attach. */
+export async function rotatePassword(connectionId: string): Promise<string> {
+  const j = await call<{ password?: unknown }>('/devices/connections/password/rotate', { connection_id: connectionId });
+  if (typeof j.password !== 'string' || !j.password) throw new XgodoError('Xgodo password/rotate: no password in the answer', 200, false);
+  return j.password;
+}
+
+/** New rotation link; the old URL stops working at once. */
+export async function rotateLink(linkId: string): Promise<{ id: string; url: string }> {
+  const j = await call<{ link?: { id?: unknown; url?: unknown } }>('/devices/ip-rotation/links/rotate', { link_id: linkId });
+  const id = j.link?.id, url = j.link?.url;
+  if (typeof id !== 'string' || typeof url !== 'string') throw new XgodoError('Xgodo links/rotate: no link in the answer', 200, false);
+  return { id, url };
+}
+
+/** Takes the connection off its device: open sessions end, nothing routes. */
+export async function detachConnection(connectionId: string): Promise<void> {
+  await call('/devices/connections/association/delete', { connection_id: connectionId }, { voidAnswer: true });
+}
+
+/** Puts the connection back on a device. */
+export async function attachConnection(connectionId: string, deviceId: string): Promise<void> {
+  await call('/devices/connections/association/set', { connection_id: connectionId, device_id: deviceId }, { voidAnswer: true });
+}
+
+export async function listWhitelist(connectionId: string): Promise<string[]> {
+  const j = await call<{ ips?: unknown[] }>('/devices/connections/whitelist/list', { connection_id: connectionId });
+  return (j.ips ?? []).filter((x): x is string => typeof x === 'string');
+}
+
+export async function removeWhitelist(connectionId: string, pattern: string): Promise<void> {
+  await call('/devices/connections/whitelist/remove', { connection_id: connectionId, pattern }, { voidAnswer: true });
+}

@@ -28,7 +28,8 @@ eq('prototype pollution key is not a tab', resolveSettingsTab('__proto__'), 'ord
 eq('constructor is not a tab', resolveSettingsTab('constructor'), 'orders');
 
 // ── System switches ─────────────────────────────────────────────────────────
-eq('exactly the three live switches', Object.keys(SYSTEM_SWITCHES).sort(), ['autoReleaseAfterGrace', 'freezeNewOrders', 'systemAutoProvisionOnPayment']);
+eq('exactly the four live switches', Object.keys(SYSTEM_SWITCHES).sort(), ['autoReleaseAfterGrace', 'freezeNewOrders', 'systemAutoProvisionOnPayment', 'upstreamResetOnRelease']);
+eq('credential reset is off until an admin turns it on', readSystemSwitch('upstreamResetOnRelease', undefined, false), false);
 eq('live key accepted', isSystemSwitchKey('freezeNewOrders'), true);
 for (const k of ['flags', 'grace', 'providers', 'marketing.announcement', 'autoReplaceOnFaulty', 'require2FAForRefund', 'requireNoteOnSuspend', 'display', '', 'toString', '__proto__', 'hasOwnProperty']) {
   eq(`key "${k}" refused`, isSystemSwitchKey(k), false);

@@ -32,18 +32,19 @@ export function proxyPageSize(raw: string | undefined): number {
 /** Typed by the admin to confirm a bulk delete. */
 export const PROXY_BULK_DELETE_PHRASE = 'DELETE';
 
-export type ProxyBulkRow = { id: string; status: string; currentOrderId: string | null };
+export type ProxyBulkRow = { id: string; status: string; currentOrderId: string | null; resetPending?: boolean };
 
 export function proxyBulkEligible(kind: ProxyBulkKind, p: ProxyBulkRow): boolean {
   switch (kind) {
-    case 'returnToPool': return p.status === 'RELEASED';
+    // Not while the credential reset at the provider still waits.
+    case 'returnToPool': return p.status === 'RELEASED' && !p.resetPending;
     case 'markHealthy': return p.status === 'FAULTY';
     case 'maintenanceOn': return p.status === 'AVAILABLE' || p.status === 'ASSIGNED';
     case 'maintenanceOff': return p.status === 'MAINTENANCE';
     case 'release': return p.status === 'ASSIGNED' || p.status === 'FAULTY';
     case 'markFaulty': return p.status !== 'FAULTY';
     // A proxy that serves an order cannot be deleted: Release or Replace first.
-    case 'delete': return !p.currentOrderId && p.status !== 'ASSIGNED' && p.status !== 'PROVISIONING';
+    case 'delete': return !p.currentOrderId && p.status !== 'ASSIGNED' && p.status !== 'PROVISIONING' && !p.resetPending;
   }
 }
 
@@ -57,7 +58,9 @@ export const PROXY_BULK_DONE: Record<ProxyBulkKind, string> = {
   maintenanceOff: 'Maintenance ended', release: 'Released', markFaulty: 'Marked faulty', delete: 'Deleted',
 };
 
-export type ProxyBulkResult = { ok: string[]; failed: { id: string; error: string }[] };
+// queued = done, but the proxy first waits for the credential reset at the
+// provider and enters the pool after it (a subset of ok).
+export type ProxyBulkResult = { ok: string[]; failed: { id: string; error: string }[]; queued?: string[] };
 
 /** Validates the input of one bulk call; returns the cleaned id list. */
 export function checkProxyBulkInput(kind: unknown, ids: unknown, reason: unknown): { kind: ProxyBulkKind; ids: string[]; reason: string } {
@@ -74,5 +77,6 @@ export function checkProxyBulkInput(kind: unknown, ids: unknown, reason: unknown
 /** One line for the toast / result panel. */
 export function proxyBulkSummary(kind: ProxyBulkKind, r: ProxyBulkResult): string {
   const total = r.ok.length + r.failed.length;
-  return `${PROXY_BULK_DONE[kind]} · ${r.ok.length}/${total} done${r.failed.length ? ` · ${r.failed.length} not done` : ''}`;
+  const q = r.queued?.length ?? 0;
+  return `${PROXY_BULK_DONE[kind]} · ${r.ok.length}/${total} done${q ? ` · ${q} of them wait for the credential reset first` : ''}${r.failed.length ? ` · ${r.failed.length} not done` : ''}`;
 }

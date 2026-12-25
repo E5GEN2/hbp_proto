@@ -4,7 +4,9 @@ import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
-import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton } from '@/components/admin/ActionButtons';
+import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
+import { resetState, xgodoRef, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
+import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
 import { EntityActivityWidget } from '@/components/admin/EntityActivityWidget';
@@ -31,6 +33,17 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   const dataGb = (proxy.trafficUsedMB / 1024).toFixed(1);
   const curlExample = `curl -x http://${proxy.ip}:${proxy.port} https://api.ipify.org`;
   const healthChip = proxy.health === 'HEALTHY' ? 'healthy' : 'faulty';
+  // Credential reset at the provider after the last rental (lib/upstream).
+  const reset = resetState(proxy);
+  const resetLinked = !!xgodoRef(proxy);
+  const resetStepLabel: Record<(typeof RESET_STEPS)[number], string> = {
+    password: 'change the password', link: 'change the rotation link', detach: 'cut open sessions', attach: 'put the connection back on its phone',
+  };
+  const resetNext = nextResetStep(proxy.upstreamResetStep);
+  const resetCanRun = resetLinked && xgodoConfigured();
+  const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep });
+  // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.
+  const resetBad = reset === 'failed' || (reset === 'pending' && !resetCanRun);
 
   return (
     <>
@@ -46,6 +59,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
             <div className="detail-chips">
               <span className={`chip ${proxy.status.toLowerCase()}`}>{cap(proxy.status)}</span>
               <span className={`chip ${healthChip}`}>{cap(proxy.health)}</span>
+              {reset !== 'none' && <span className={`chip ${resetBad ? 'faulty' : 'muted'}`}>{reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
             </div>
           </div>
           <div className="detail-header-actions">
@@ -54,15 +68,48 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
             {(proxy.status === 'AVAILABLE' || proxy.status === 'ASSIGNED' || proxy.status === 'MAINTENANCE') && (
               <MaintenanceButton proxyId={proxy.id} inMaintenance={proxy.status === 'MAINTENANCE'} />
             )}
-            {proxy.status === 'RELEASED' && <ReturnToPoolButton proxyId={proxy.id} />}
+            {proxy.status === 'RELEASED' && !proxy.upstreamResetPending && <ReturnToPoolButton proxyId={proxy.id} />}
             {proxy.status === 'FAULTY' && <MarkHealthyButton proxyId={proxy.id} />}
             {active && (proxy.status === 'ASSIGNED' || proxy.status === 'FAULTY') && <ReplaceProxyButton proxyId={proxy.id} orderId={active.orderId} />}
             {(proxy.status === 'ASSIGNED' || proxy.status === 'FAULTY') && <ReleaseProxyButton proxyId={proxy.id} />}
             {proxy.status !== 'FAULTY' && <MarkFaultyButton proxyId={proxy.id} />}
             {/* Hard delete — only when not serving an order (server re-checks). */}
-            {!active && proxy.status !== 'ASSIGNED' && proxy.status !== 'PROVISIONING' && <DeleteProxyButton proxyId={proxy.id} />}
+            {!active && proxy.status !== 'ASSIGNED' && proxy.status !== 'PROVISIONING' && !proxy.upstreamResetPending && <DeleteProxyButton proxyId={proxy.id} />}
           </div>
         </div>
+
+        {reset !== 'none' && (
+          <div className={`exc-banner${resetBad ? ' danger' : ''}`} style={{ marginTop: 16 }}>
+            <div className="exc-banner-body">
+              <div className="exc-banner-title">
+                {reset === 'failed' ? 'Credential reset failed — this proxy is not for sale'
+                  : resetBad ? 'Credential reset cannot run — this proxy is not for sale'
+                  : 'Credential reset is waiting — this proxy is not for sale yet'}
+              </div>
+              <div className="exc-banner-desc">
+                {/* What is true NOW comes first; a stored error is the result of the last run. */}
+                {!resetLinked ? (proxy.upstreamResetStep > 0 ? 'The login or rotation link of this proxy no longer has the Xgodo shape, so the system cannot finish the reset it started. Restore them with Edit and press Retry, or close the reset without the system.' : RESET_COPY.notLinked)
+                  : !resetCanRun ? RESET_COPY.noToken
+                  : proxy.upstreamResetError
+                  ? (/[.!?]$/.test(proxy.upstreamResetError.trim()) ? proxy.upstreamResetError.trim() : `${proxy.upstreamResetError.trim()}.`)
+                  : 'The password and the rotation link of the last client are changed at Xgodo, then open sessions are cut. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
+                {' '}
+                {resetLinked && resetNext && <>Next step: {resetStepLabel[resetNext]} ({proxy.upstreamResetStep} of {RESET_STEPS.length} done). </>}
+                {proxy.upstreamResetAttempts > 0 && <>Attempts: {proxy.upstreamResetAttempts}. </>}
+                {!resetCanRun ? '' : proxy.upstreamResetManual ? 'The system does not retry this by itself. ' : reset === 'failed' ? 'The system retries it by itself. ' : ''}
+                {proxy.upstreamResetSince && <>Waiting since {fmtAdminStamp(proxy.upstreamResetSince)}. </>}
+                {!(proxy.status === 'RELEASED' && proxy.health === 'HEALTHY') ? `After the reset it keeps its status (${cap(proxy.status)}).`
+                  : !proxy.upstreamResetReturn ? 'After the reset it stays released until you return it to the pool.'
+                  : resetOptions.close ? 'After you confirm the manual reset it returns to the pool.'
+                  : 'When the system finishes the reset, the proxy returns to the pool by itself; closed without the system, it stays released.'}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                <UpstreamResetButtons proxyId={proxy.id} canRetry={resetCanRun} options={resetOptions} step={proxy.upstreamResetStep}
+                  toPool={proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY'} />
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* KPI strip — Uptime 30d · Data 30D · Avg latency */}
         <div className="kpi-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)', marginTop: 16 }}>

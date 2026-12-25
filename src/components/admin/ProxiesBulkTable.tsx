@@ -25,9 +25,13 @@ type Row = {
   uptime: number;
   status: string;
   registeredAt: Date;
+  resetPending?: boolean;
+  resetFailed?: boolean;
   histReleasedAt?: Date | null;
   histReason?: string | null;
 };
+
+import { RESET_COPY } from '@/lib/upstream/reset-rules';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 // History rows describe the client's PAST assignment, so the status chip shows
@@ -112,6 +116,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
         try {
           const r = await bulkProxyAction(kind, chunks[i], reason);
           result.ok.push(...r.ok); result.failed.push(...r.failed);
+          if (r.queued?.length) (result.queued ??= []).push(...r.queued);
         } catch (e: any) {
           const why = e?.message || 'Request failed';
           for (const id of chunks[i]) result.failed.push({ id, error: `${why} — outcome not confirmed, check this proxy` });
@@ -124,7 +129,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
       busyRef.current = false;
       setBusy(null);
       setLast({ kind, result });
-      toast(proxyBulkSummary(kind, result), '', result.failed.length ? 'warning' : 'success');
+      toast(proxyBulkSummary(kind, result), '', result.failed.length || result.queued?.length ? 'warning' : 'success');
       clear();
       router.refresh();
     }
@@ -230,7 +235,12 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                   <td className="col-date">{fmtAdminStamp(historyMode ? p.histReleasedAt : p.registeredAt)}</td>
                   <td className="col-status">{historyMode
                     ? (() => { const r = HIST_REASON[p.histReason ?? 'RELEASED'] ?? { label: cap((p.histReason ?? 'RELEASED').replace(/_/g, ' ')), chip: 'released' }; return <span className={`chip ${r.chip} cell-tip chip-clip`} data-tip={r.label}>{r.label}</span>; })()
-                    : <span className={`chip ${p.status.toLowerCase()}`}>{cap(p.status)}</span>}</td>
+                    : <>
+                        <span className={`chip ${p.status.toLowerCase()}`}>{cap(p.status)}</span>
+                        {p.resetPending && <span className={`chip ${p.resetFailed ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
+                          data-tip={p.resetFailed ? 'The credential reset at the provider failed. Open the proxy.' : 'Waits for the password and rotation link change at the provider.'}>
+                          {p.resetFailed ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
+                      </>}</td>
                 </tr>
               );
             })}

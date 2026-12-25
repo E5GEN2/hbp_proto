@@ -42,6 +42,7 @@ export function resolveSettingsTab(raw: unknown): SettingsTab {
 export const SYSTEM_SWITCHES = {
   systemAutoProvisionOnPayment: { label: 'Auto-fill orders from the pool', whenRowMissing: false },
   autoReleaseAfterGrace:        { label: 'Release proxies when grace ends', whenRowMissing: true },
+  upstreamResetOnRelease:       { label: 'Change password and rotation link when a rental ends', whenRowMissing: false },
   freezeNewOrders:              { label: 'Freeze new orders', whenRowMissing: false },
 } as const;
 

@@ -37,6 +37,14 @@ export async function autoReleaseEnabled(): Promise<boolean> {
   return row ? row.value === true : true;
 }
 
+// Settings → Orders & renewals → "Change password and rotation link when a
+// rental ends" (key 'upstreamResetOnRelease'). OFF when the row is absent: the
+// release then works as before (straight back to the pool, markers only).
+export async function upstreamResetEnabled(): Promise<boolean> {
+  const row = await prisma.systemSetting.findUnique({ where: { key: 'upstreamResetOnRelease' } });
+  return row?.value === true;
+}
+
 // Settings → Payments (SystemSetting key 'providers', shape
 // { stripe: {enabled}, crypto: {enabled}, … }). A provider that was never
 // configured counts as ENABLED — these methods were always offered, so only

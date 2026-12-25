@@ -8,6 +8,7 @@ import { clientIp, hitRateLimit, peekRateLimit } from '@/lib/rate-limit';
 import { passwordPolicyError } from '@/lib/password-policy';
 import { issueVerification } from '@/lib/email-verification';
 import { safeReturn } from '@/lib/safe-return';
+import { acquisitionTag } from '@/lib/acquisition';
 import { sendAdminTelegram, adminBurstAlert } from '@/lib/telegram';
 import { appUrl } from '@/lib/app-url';
 import { BURST_WINDOW_MS, BurstMeter, SIGNUP_BURST_ALERT, SIGNUP_DAY_ALERT, isUndeliverableEmail } from '@/lib/abuse-guard';
@@ -17,6 +18,7 @@ const Schema = z.object({
   email: z.string().email().toLowerCase(),
   password: z.string().min(8).max(128),
   return: z.string().max(512).optional(), // purchase intent — threaded into the magic link
+  src: z.string().max(64).optional(), // where the visitor came from (?src= on the link) — see lib/acquisition
 });
 
 const ATTEMPT_LIMIT = 10; // POSTs per IP per 10 minutes
@@ -116,7 +118,7 @@ export async function POST(req: Request) {
   const requireVerification = emailEnabled();
 
   await prisma.user.create({
-    data: { id, name, email, passwordHash, role: 'CLIENT', balance: 0, emailVerifiedAt: requireVerification ? null : new Date() },
+    data: { id, name, email, passwordHash, role: 'CLIENT', balance: 0, emailVerifiedAt: requireVerification ? null : new Date(), acquisition: acquisitionTag(parse.data.src) },
   });
 
   // Seed locked balance payment method

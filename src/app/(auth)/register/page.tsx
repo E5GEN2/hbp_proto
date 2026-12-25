@@ -5,13 +5,15 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { passwordChecklist, passwordPolicyError } from '@/lib/password-policy';
 import { safeReturn } from '@/lib/safe-return';
+import { acquisitionTag } from '@/lib/acquisition';
 
 function RegisterForm() {
   const router = useRouter();
   const params = useSearchParams();
   const ret = safeReturn(params.get('return')) ?? '/dashboard';
   const fromSite = params.get('from') === 'site';
-  const loginHref = `/login?return=${encodeURIComponent(ret)}${fromSite ? '&from=site' : ''}`;
+  const src = acquisitionTag(params.get('src'));
+  const loginHref = `/login?return=${encodeURIComponent(ret)}${fromSite ? '&from=site' : ''}${src ? `&src=${src}` : ''}`;
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -28,7 +30,7 @@ function RegisterForm() {
     const r = await fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, email, password, return: ret }),
+      body: JSON.stringify({ name, email, password, return: ret, ...(src ? { src } : {}) }),
     });
     const j = await r.json().catch(() => ({} as any));
     if (!r.ok) {

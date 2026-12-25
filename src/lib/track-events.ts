@@ -10,7 +10,11 @@
 /** Events the browser may send to POST /api/track. */
 export const CLIENT_EVENTS = [
   'page_view',
-  'cta_click',              // landing / auth / portal call-to-action (label, target)
+  'click',                  // any button / link / [data-track] click (label, href, section, element, target)
+  'section_view',           // a page section came into view, once per page view (section)
+  'section_time',           // seconds a section was in view, flushed on leave (section, seconds)
+  'scroll_depth',           // 25 / 50 / 75 / 100 % of the page reached, once each (depth)
+  'cta_click',              // legacy name (≤ PR #256) — still accepted, now sent as `click`
   'plan_selected',          // a plan card or checkout option picked (duration, qty, plan, trial)
   'register_started',       // first interaction with the sign-up form
   'checkout_opened',        // checkout mounted (plan, duration, qty, trial)
@@ -44,7 +48,9 @@ export const isServerEvent = (n: unknown): n is ServerEventName => typeof n === 
 // ── Limits ──────────────────────────────────────────────────────────────────
 export const TRACK_MAX_BODY_BYTES = 8 * 1024;
 export const TRACK_MAX_BATCH = 20;
-export const TRACK_RATE_LIMIT = 120;          // events per IP per minute
+// Sections / scroll / clicks make ~20–40 events per landing visit, and mobile
+// carriers put many visitors behind one IP (CGNAT) — hence the headroom.
+export const TRACK_RATE_LIMIT = 300;          // events per IP per minute
 export const TRACK_RATE_WINDOW_MS = 60_000;
 export const TRACK_RETENTION_DAYS = 180;
 export const TRACK_PURGE_BATCH = 20_000;      // rows deleted per sweep run
@@ -63,6 +69,8 @@ const MAX_PROPS = 12;
 const PROP_KEYS = new Set([
   'label', 'target', 'duration', 'qty', 'plan', 'trial', 'step', 'method',
   'coin', 'kind', 'amount', 'via', 'message', 'where', 'status', 'renewal',
+  'section', 'href', 'element', 'depth', 'seconds',
+  'usd',                    // purchase amount in US dollars (revenue per src tag)
 ]);
 
 // ── Scrubbing ───────────────────────────────────────────────────────────────
@@ -209,3 +217,87 @@ export function newTrackId(): string {
   return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 }
 export const isTrackId = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v);
+
+// ── Sections, clicks, scroll (browser tracker rules) ────────────────────────
+/**
+ * Stable section ids. The tracker gives an element the id of the FIRST rule it
+ * matches; a click belongs to its innermost section. `[data-section]` lets any
+ * new markup name itself without touching this list. Keep ids stable: the
+ * admin Sections panel and the ads optimizer group by them.
+ */
+export const SECTION_RULES: ReadonlyArray<readonly [selector: string, id: string]> = [
+  ['.mkt .nav__promo', 'announcement'],
+  ['.promo-rail', 'trial-banner'],
+  ['.mkt .nav-wrap', 'nav'],
+  ['.mkt section.hero', 'hero'],
+  ['.mkt section#apart', 'features'],
+  ['.mkt section#plans', 'plans'],
+  ['.mkt section#faq', 'faq'],
+  ['.mkt section#cta', 'final-cta'],
+  ['.mkt footer.foot', 'footer'],
+  ['dialog#privacy-modal', 'modal-privacy'],
+  ['dialog#terms-modal', 'modal-terms'],
+  ['dialog#refund-modal', 'modal-refund'],
+  ['dialog#contacts-modal', 'modal-contacts'],
+  ['dialog#soldout-modal', 'modal-soldout'],
+  ['.auth-card', 'auth-form'],
+];
+/** Fallback area for a click outside every section (portal chrome). */
+export const AREA_RULES: ReadonlyArray<readonly [selector: string, id: string]> = [
+  ['.sidebar, aside', 'sidebar'],
+  ['.topbar, header', 'topbar'],
+  ['nav', 'nav'],
+  ['footer', 'footer'],
+  ['dialog, [role="dialog"], .modal', 'modal'],
+  ['main, .main', 'main'],
+];
+
+/** Section ids from [data-section] values: same shape as a tag, max 40. */
+export function cleanSectionId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase().replace(/[^a-z0-9_:-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return s || null;
+}
+
+/** "In view": half of the section, or half of the screen when it is taller than that. */
+export function isSectionVisible(ratio: number, visibleHeight: number, viewportHeight: number): boolean {
+  return ratio >= 0.5 || (viewportHeight > 0 && visibleHeight >= viewportHeight * 0.5);
+}
+
+export const SCROLL_MARKS = [25, 50, 75, 100] as const;
+/** Scroll-depth marks newly reached (none on a page that barely scrolls). */
+export function newScrollMarks(scrollTop: number, viewportH: number, docH: number, done: ReadonlySet<number>): number[] {
+  if (docH <= viewportH * 1.25 || docH <= 0) return [];
+  const seen = Math.min(100, ((scrollTop + viewportH) / docH) * 100);
+  return SCROLL_MARKS.filter(m => !done.has(m) && seen >= m - 0.5);
+}
+
+/**
+ * Where a link points, without anything personal: internal → normalised path
+ * (no query, ids collapsed, '#plans' anchors kept); external → host + path;
+ * mailto / tel → the scheme only.
+ */
+export function hrefPath(raw: unknown, ownHost?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const h = raw.trim();
+  if (!h) return null;
+  if (h.startsWith('#')) return h.slice(0, 40);
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(h)?.[1]?.toLowerCase();
+  if (scheme && scheme !== 'http' && scheme !== 'https') return scheme === 'javascript' ? null : scheme;
+  try {
+    const u = new URL(h, 'http://x');
+    const internal = u.host === 'x' || (!!ownHost && u.host === ownHost);
+    const hash = u.hash && u.hash.length <= 40 ? u.hash : '';
+    if (internal) return normalizePath(u.pathname) + (u.pathname === '/' ? hash : '');
+    const path = normalizePath(u.pathname);
+    return (u.hostname.replace(/^www\./, '') + (path === '/' ? '' : path)).slice(0, 120);
+  } catch { return null; }
+}
+
+/** A visible label for a clicked element, never a typed value. */
+export function clickLabel(parts: { dataLabel?: string | null; aria?: string | null; title?: string | null; text?: string | null; buttonValue?: string | null }): string {
+  const pick = [parts.dataLabel, parts.aria, parts.title, parts.text, parts.buttonValue]
+    .map(v => (v ?? '').replace(/\s+/g, ' ').trim())
+    .find(v => v.length > 0) ?? '';
+  return scrubText(pick, 60);
+}

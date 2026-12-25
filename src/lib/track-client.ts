@@ -33,22 +33,29 @@ export function flushTrack(beacon = false) {
   while (queue.length) send(queue.splice(0, 20), beacon);
 }
 
+const beforeHide = new Set<() => void>();
+/** Run `fn` right before the queue is beaconed on page hide (section timers fold their time in). */
+export function onBeforeTrackHide(fn: () => void) { beforeHide.add(fn); return () => { beforeHide.delete(fn); }; }
+
 function hookPageHide() {
   if (hooked || typeof window === 'undefined') return;
   hooked = true;
-  window.addEventListener('pagehide', () => flushTrack(true));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushTrack(true); });
+  const hide = () => { beforeHide.forEach(fn => { try { fn(); } catch { /* ignore */ } }); flushTrack(true); };
+  window.addEventListener('pagehide', hide);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') hide(); });
 }
 
 /** Remember the in-app page the visitor came from (SPA navigations keep document.referrer stale). */
 export function setTrackReferrer(href: string) { lastRef = href; }
 
-export function track(name: ClientEventName, props?: Record<string, unknown>) {
+/** `url` overrides the page the event belongs to (a section timer flushed after the route changed). */
+export function track(name: ClientEventName, props?: Record<string, unknown>, url?: string) {
   if (typeof window === 'undefined') return;
   const { pathname, search } = window.location;
-  if (isUntrackedPath(pathname)) return;
+  const page = url ?? pathname + search;
+  if (isUntrackedPath(page.split('?')[0])) return;
   hookPageHide();
-  queue.push({ name, url: pathname + search, ref: lastRef || document.referrer || '', props, t: Date.now() });
+  queue.push({ name, url: page, ref: lastRef || document.referrer || '', props, t: Date.now() });
   if (queue.length >= 10) { flushTrack(); return; }
   if (!timer) timer = setTimeout(() => flushTrack(), 1500);
 }

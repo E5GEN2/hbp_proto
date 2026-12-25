@@ -3,9 +3,10 @@ import { requireAdmin } from '@/lib/require-admin';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import {
-  FUNNEL_STEPS, RANGE_PRESETS, bucketShares, dailySeries, funnelBySrc, matchesSrcFilter, parseRange, pct,
-  recentPeople, sumFunnel, topErrors, topPages,
+  FUNNEL_STEPS, RANGE_PRESETS, bucketShares, clickStats, dailySeries, funnelBySrc, landingScroll, matchesSrcFilter,
+  parseRange, pct, perHead, recentPeople, sectionStats, sumFunnel, topErrors, topPages,
 } from '@/lib/analytics';
+import { money } from '@/lib/money';
 import { TRACK_RETENTION_DAYS } from '@/lib/track-events';
 
 export const dynamic = 'force-dynamic';
@@ -35,12 +36,15 @@ export default async function AdminAnalyticsPage(props: { searchParams: Promise<
   const range = parseRange(sp);
   const src = (sp.src ?? '').trim().toLowerCase().slice(0, 48);
 
-  const [bySrc, pages, days, errors, people] = await Promise.all([
+  const [bySrc, pages, days, errors, people, sections, clicks, scroll] = await Promise.all([
     funnelBySrc(range),
     topPages(range, src),
     dailySeries(range, src),
     topErrors(range, src),
     recentPeople(range, src),
+    sectionStats(range, src),
+    clickStats(range, src),
+    landingScroll(range, src),
   ]);
   const funnel = sumFunnel(bySrc, src);
   const shares = bucketShares(bySrc);
@@ -101,6 +105,11 @@ export default async function AdminAnalyticsPage(props: { searchParams: Promise<
           <div className="kpi-card">
             <div className="kpi-label">Paid</div>
             <div className="kpi-value tone-success">{funnel.paid}</div>
+            <div className="kpi-accent-bar full green" />
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Revenue</div>
+            <div className="kpi-value tone-success">{money(funnel.revenue)}</div>
             <div className="kpi-accent-bar full green" />
           </div>
           <div className="kpi-card">
@@ -176,24 +185,121 @@ export default async function AdminAnalyticsPage(props: { searchParams: Promise<
         </div>
 
         <div className="panel" style={{ marginBottom: 16 }}>
-          <div className="panel-header"><span className="panel-title">By acquisition tag</span></div>
+          <div className="panel-header"><span className="panel-title">Media buying · by src tag</span></div>
           <div className="table-wrap">
-            <table className="dt" style={{ minWidth: 860 }}>
+            <table className="dt" style={{ minWidth: 1100 }}>
               <thead>
                 <tr>
                   <th className="col-text">Tag (src)</th>
-                  {FUNNEL_STEPS.map(s => <th key={s.key} className="col-money">{s.label.replace(/^(Saw the|Opened|Created an|Placed a)\s/, '')}</th>)}
+                  <th className="col-money">Visitors</th>
+                  <th className="col-money">Sign-ups</th>
+                  <th className="col-money">Visit → sign-up</th>
+                  <th className="col-money">Verified</th>
+                  <th className="col-money">Checkout</th>
+                  <th className="col-money">Trials</th>
+                  <th className="col-money">Paying</th>
+                  <th className="col-money">Sign-up → paying</th>
+                  <th className="col-money">Purchases</th>
+                  <th className="col-money">Revenue</th>
+                  <th className="col-money">Per visitor</th>
                 </tr>
               </thead>
               <tbody>
                 {srcRows.length === 0 ? (
-                  <tr><td colSpan={FUNNEL_STEPS.length + 1}><div className="empty"><div className="empty-desc">No tracked visits in this range.</div></div></td></tr>
+                  <tr><td colSpan={12}><div className="empty"><div className="empty-desc">No tracked visits in this range.</div></div></td></tr>
                 ) : srcRows.map(r => (
                   <tr key={r.src ?? '(none)'}>
                     <td className="col-text">
                       {r.src ? <Link className="td-link mono" href={qs({ src: r.src })}>{r.src}</Link> : <span className="muted">(no tag)</span>}
                     </td>
-                    {FUNNEL_STEPS.map(s => <td key={s.key} className="col-money mono">{r[s.key]}</td>)}
+                    <td className="col-money mono">{r.visitors}</td>
+                    <td className="col-money mono">{r.signup}</td>
+                    <td className="col-money mono">{pct(r.signup, r.visitors)}%</td>
+                    <td className="col-money mono">{r.verified}</td>
+                    <td className="col-money mono">{r.checkout}</td>
+                    <td className="col-money mono">{r.trials}</td>
+                    <td className="col-money mono">{r.paid}</td>
+                    <td className="col-money mono">{r.signup ? `${pct(r.paid, r.signup)}%` : '—'}</td>
+                    <td className="col-money mono">{r.purchases}</td>
+                    <td className="col-money mono">{money(Number(r.revenue))}</td>
+                    <td className="col-money mono">{money(perHead(Number(r.revenue), r.visitors))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="panel-body tight muted" style={{ fontSize: 12 }}>
+            Paying = people with a confirmed order or renewal payment; revenue = those payments in USD (balance top-ups are not counted twice). The same numbers are served to the ads optimizer at <span className="mono">GET /api/track/summary</span>.
+          </div>
+        </div>
+
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <div className="panel-header"><span className="panel-title">Sections</span></div>
+          <div className="table-wrap">
+            <table className="dt" style={{ minWidth: 900 }}>
+              <thead>
+                <tr>
+                  <th className="col-text">Section</th>
+                  <th className="col-money">Views</th>
+                  <th className="col-money">People</th>
+                  <th className="col-money">Avg time</th>
+                  <th className="col-money">Clicks</th>
+                  <th className="col-money">Signed up after</th>
+                  <th className="col-money">Paid after</th>
+                  <th className="col-text" style={{ width: '22%' }} />
+                </tr>
+              </thead>
+              <tbody>
+                {sections.length === 0 ? (
+                  <tr><td colSpan={8}><div className="empty"><div className="empty-desc">No section views in this range.</div></div></td></tr>
+                ) : sections.map(x => (
+                  <tr key={x.section}>
+                    <td className="col-text mono">{x.section}</td>
+                    <td className="col-money mono">{x.views}</td>
+                    <td className="col-money mono">{x.people}</td>
+                    <td className="col-money mono">{fmtSec(x.avgSec)}</td>
+                    <td className="col-money mono">{x.clicks}</td>
+                    <td className="col-money mono">{x.signedAfter} · {pct(x.signedAfter, x.people)}%</td>
+                    <td className="col-money mono">{x.paidAfter} · {pct(x.paidAfter, x.people)}%</td>
+                    <td className="col-text"><Bar value={x.people} max={sections[0]?.people ?? 0} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="panel-body tight muted" style={{ fontSize: 12 }}>
+            A view = half of the section (or half the screen) in sight. Avg time = seconds in sight per view. &ldquo;After&rdquo; = signed up / paid at or after first seeing the section.
+            {scroll.length > 0 && <> Landing scroll depth: {scroll.map(d => `${d.depth}% · ${d.people}`).join('  /  ')} people.</>}
+          </div>
+        </div>
+
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <div className="panel-header"><span className="panel-title">Clicks</span></div>
+          <div className="table-wrap">
+            <table className="dt" style={{ minWidth: 900 }}>
+              <thead>
+                <tr>
+                  <th className="col-text">Element</th>
+                  <th className="col-text">Goes to</th>
+                  <th className="col-text">Section</th>
+                  <th className="col-money">Clicks</th>
+                  <th className="col-money">People</th>
+                  <th className="col-money">→ Signed up</th>
+                  <th className="col-money">→ Paid</th>
+                </tr>
+              </thead>
+              <tbody>
+                {clicks.length === 0 ? (
+                  <tr><td colSpan={7}><div className="empty"><div className="empty-desc">No clicks in this range.</div></div></td></tr>
+                ) : clicks.map((c, i) => (
+                  <tr key={i}>
+                    <td className="col-text">{c.label || <span className="muted">(no label)</span>}</td>
+                    <td className="col-text mono">{c.href || '—'}</td>
+                    <td className="col-text mono">{c.section || '—'}</td>
+                    <td className="col-money mono">{c.clicks}</td>
+                    <td className="col-money mono">{c.people}</td>
+                    <td className="col-money mono">{c.signedAfter} · {pct(c.signedAfter, c.people)}%</td>
+                    <td className="col-money mono">{c.paidAfter} · {pct(c.paidAfter, c.people)}%</td>
                   </tr>
                 ))}
               </tbody>

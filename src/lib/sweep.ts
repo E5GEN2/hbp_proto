@@ -18,6 +18,8 @@ import { heldPastGrace } from './renewal-charge';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
 import { maskEmail } from './auth-audit';
+import { purgeOldTrackEvents } from './track';
+import { TRACK_RETENTION_DAYS, TRACK_PURGE_BATCH } from './track-events';
 
 /**
  * The system's only time-driven job (audit B-1). Idempotent — safe to run at any
@@ -89,6 +91,8 @@ export type SweepResult = {
   reconciled: number;
   dutiesCleared: number;
   purgedAccounts: number;
+  // Behaviour-tracking rows past TRACK_RETENTION_DAYS deleted (step 7).
+  purgedEvents?: number;
   // Steps / rows that threw in this run (LC-05). They were skipped, the rest
   // of the run completed; the next run retries them.
   errors: number;
@@ -819,8 +823,18 @@ export async function runSweep(): Promise<SweepResult> {
       }
     });
 
+    // ── 7. Behaviour tracking retention ────────────────────────────────────
+    //   Analytics events (track_events) are kept TRACK_RETENTION_DAYS, then
+    //   deleted oldest-first in bounded batches so one run never holds a long
+    //   lock; a backlog drains over the following runs.
+    let purgedEvents = 0;
+    await guard('7 purge tracking events', null, async () => {
+      purgedEvents = await purgeOldTrackEvents(now, TRACK_RETENTION_DAYS, TRACK_PURGE_BATCH);
+    });
+
     return {
       ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts,
+      ...(purgedEvents ? { purgedEvents } : {}),
       errors: errors.length, ...(errors.length ? { errorDetail: errors.slice(0, 20) } : {}),
     };
   } catch (err) {
@@ -859,7 +873,7 @@ export function startSweepLoop() {
   const tick = () => {
     runSweep()
       .then(r => {
-        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.purgedAccounts || r.errors) {
+        if (r.expired || r.released || r.reminders || r.bucketUpdates || r.timedOutPayments || r.cancelledOrders || r.autoRenewed || r.autoRenewFailed || r.backfilled || r.reconciled || r.dutiesCleared || r.purgedAccounts || r.purgedEvents || r.errors) {
           console.log('[sweep]', JSON.stringify(r));
         }
       })

@@ -16,6 +16,7 @@ import {
 import { emailEnabled } from './email';
 import { appUrl } from './app-url';
 import type { UserRole } from '@/generated/prisma/enums';
+import { trackServerEvent } from './track';
 
 // Login throttle (brute-force / credential-stuffing), tier 1: by SOURCE IP.
 // A hard per-email lockout would let anyone lock a known email (incl. admin)
@@ -264,6 +265,8 @@ export const authOptions: NextAuthOptions = {
 
         if (throttled) { releaseLoginAttempt(ip); forgiveLoginFailures(ip, user.id); } // this account's own mistypes only (ACC-03)
         void audit(AUTH_LOGIN, user.id, user.id, loginDetail({ ip, ua, role: user.role }));
+        // Analytics funnel (clients only; never throws).
+        if (!isAdminRole(user.role)) await trackServerEvent('login', { userId: user.id, path: '/login' });
         if (isAdminRole(user.role)) {
           // Real-time copy for the owner (Railway incident 2026-10-21 follow-up):
           // an admin sign-in from an unexpected place must not wait for a log

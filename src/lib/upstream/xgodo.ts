@@ -43,6 +43,11 @@ async function call<T>(path: string, body: Record<string, unknown>): Promise<T> 
     const msg = String(json?.message ?? json?.msg ?? json?.error ?? '').slice(0, 160);
     throw new XgodoError(`Xgodo ${path}: HTTP ${res.status}${msg ? ` — ${msg}` : ''}`, res.status, res.status >= 500 || res.status === 429);
   }
+  // A 2xx answer that is not a JSON object (an interstitial or maintenance
+  // page served with 200) is NOT a success: nothing proves the call happened.
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    throw new XgodoError(`Xgodo ${path}: HTTP ${res.status} without a JSON answer`, 0, true);
+  }
   return json as T;
 }
 

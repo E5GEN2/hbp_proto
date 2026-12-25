@@ -3,12 +3,13 @@
 import {
   xgodoRef, xgodoLinkId, xgodoRotateUrl, nextResetStep, RESET_STEPS, RESET_DONE,
   releasedProxyData, resetDoneData, resetDue, resetState, RESET_FAST_ATTEMPTS, RESET_FAST_MS, RESET_SLOW_MS,
-  resetLeased, resetQueueWhere, needsResetBeforePool, manualConfirmMode, DETACH_STEP,
+  resetLeased, resetQueueWhere, needsResetBeforePool, manualOptions, xgodoLinkShapeError, DETACH_STEP,
   RESET_LEASE_MS, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS,
 } from '../src/lib/upstream/reset-rules';
 type R = Record<string, unknown>;
 import * as X from '../src/lib/upstream/xgodo';
-import { proxyBulkEligible } from '../src/lib/proxy-bulk';
+import { proxyBulkEligible, proxyBulkSummary } from '../src/lib/proxy-bulk';
+import { shouldRemindResets, formatResetReminder, RESET_REMINDER_MS } from '../src/lib/sweep-guard';
 import { passwordHash } from '../src/lib/upstream/release';
 
 let pass = 0, fail = 0;
@@ -83,13 +84,30 @@ eq('marker stamped at the release itself (old behaviour) is not a reset', needsR
 eq('reset before the last rental → reset first', needsResetBeforePool(rel, new Date(rel.getTime() - 1)), true);
 eq('reset after the last rental → may return', needsResetBeforePool(rel, new Date(rel.getTime() + 1)), false);
 
-// ── what Confirm manual reset does ─────────────────────────────────────────
+// ── what an admin may do by hand ───────────────────────────────────────────
 eq('detach is the third call', DETACH_STEP, 2);
-eq('not an Xgodo proxy / no token → the admin closes it', manualConfirmMode({ linked: false, step: 0, manual: true }), 'close');
-eq('Xgodo, nothing done yet → admin changed the password, system does the rest', manualConfirmMode({ linked: true, step: 0, manual: false }), 'handover');
-eq('Xgodo, password done, link failing → still the system', manualConfirmMode({ linked: true, step: 1, manual: false }), 'handover');
-eq('Xgodo, sessions being cut → nothing to confirm (a detached proxy must not be closed by hand)', [manualConfirmMode({ linked: true, step: 2, manual: false }), manualConfirmMode({ linked: true, step: 3, manual: false })], ['wait', 'wait']);
-eq('Xgodo, the system gave up → the admin closes it', [manualConfirmMode({ linked: true, step: 0, manual: true }), manualConfirmMode({ linked: true, step: 3, manual: true })], ['close', 'close']);
+eq('not an Xgodo proxy → the admin closes it; no override needed', manualOptions({ xgodo: false, canRun: false, step: 0 }), { close: true, handover: false, override: false });
+eq('Xgodo, untouched, token set → admin may change the password, system does the rest; override exists', manualOptions({ xgodo: true, canRun: true, step: 0 }), { close: false, handover: true, override: true });
+eq('Xgodo, system already changed the password → no handover (nothing to change by hand)', [1, 2, 3].map(step => manualOptions({ xgodo: true, canRun: true, step }).handover), [false, false, false]);
+eq('Xgodo is NEVER a plain close — whatever the token state (a detached proxy must not reach the pool by a click)', [0, 1, 2, 3].flatMap(step => [true, false].map(canRun => manualOptions({ xgodo: true, canRun, step }).close)), Array(8).fill(false));
+eq('Xgodo without a token → only the override (stays released)', manualOptions({ xgodo: true, canRun: false, step: 3 }), { close: false, handover: false, override: true });
+
+// ── a rotation link that would silently unlink the proxy ───────────────────
+eq('canonical link ok', xgodoLinkShapeError(`https://xgodo.com/ip-rotate/${LINK}`), null);
+eq('another provider ok', xgodoLinkShapeError('https://other.example/rot/6'), null);
+eq('empty ok', xgodoLinkShapeError(null), null);
+eq('http / www / query / short id at Xgodo → refused', ['http://xgodo.com/ip-rotate/' + LINK, 'https://www.xgodo.com/ip-rotate/' + LINK, 'https://xgodo.com/ip-rotate/abc', 'https://xgodo.com/x/' + LINK].map(u => !!xgodoLinkShapeError(u)), [true, true, true, true]);
+
+// ── the reminder for proxies that wait for a person ────────────────────────
+eq('nobody waits → no reminder', shouldRemindResets(null, 0, t), false);
+eq('first one → at once', shouldRemindResets(null, 1, t), true);
+eq('same number, 10 minutes later → quiet', shouldRemindResets({ count: 2, at: t - 600_000 }, 2, t), false);
+eq('one more → at once', shouldRemindResets({ count: 2, at: t - 600_000 }, 3, t), true);
+eq('fewer → quiet', shouldRemindResets({ count: 2, at: t - 600_000 }, 1, t), false);
+eq('still waiting after the interval → again', shouldRemindResets({ count: 2, at: t - RESET_REMINDER_MS }, 2, t), true);
+const rem = formatResetReminder(['PXY-1', 'PXY-2'], 3);
+eq('reminder names both causes, never says "retried"', [/2 proxies wait for an admin/.test(rem), /3 Xgodo proxies wait because XGODO_API_TOKEN/.test(rem), /retried on the next run/.test(rem)], [true, true, false]);
+eq('reminder for one', /1 proxy waits for an admin/.test(formatResetReminder(['PXY-1'], 0)), true);
 
 // ── password fingerprint ───────────────────────────────────────────────────
 eq('same password → same fingerprint; another → another; never the password itself', [passwordHash('pw1') === passwordHash('pw1'), passwordHash('pw1') === passwordHash('pw2'), passwordHash('pw1').includes('pw1'), passwordHash('pw1').length], [true, false, false, 64]);
@@ -102,6 +120,9 @@ eq('state pending', resetState({ upstreamResetPending: true, upstreamResetError:
 eq('state failed', resetState({ upstreamResetPending: true, upstreamResetError: 'x' }), 'failed');
 eq('bulk return to pool: refused while the reset waits', proxyBulkEligible('returnToPool', { id: 'P', status: 'RELEASED', currentOrderId: null, resetPending: true }), false);
 eq('bulk return to pool: allowed otherwise', proxyBulkEligible('returnToPool', { id: 'P', status: 'RELEASED', currentOrderId: null }), true);
+
+eq('bulk summary, nothing queued: the old text', proxyBulkSummary('returnToPool', { ok: ['A', 'B'], failed: [] }), 'Returned to pool · 2/2 done');
+eq('bulk summary tells the queued ones apart', proxyBulkSummary('returnToPool', { ok: ['A', 'B', 'C'], failed: [{ id: 'D', error: 'x' }], queued: ['B'] }), 'Returned to pool · 3/4 done · 1 of them wait for the credential reset first · 1 not done');
 
 // ── driver against a stubbed fetch ─────────────────────────────────────────
 (async () => {
@@ -150,6 +171,15 @@ eq('bulk return to pool: allowed otherwise', proxyBulkEligible('returnToPool', {
   eq('list keeps ids, drops the password', [conns[0].connectionId, conns[0].deviceId, 'password' in conns[0]], ['abcd12345678', 'dev-1', false]);
   answer = () => ({ status: 200, json: { success: true, ips: ['203.0.113.5', '10.0.0.0/8', 7] } });
   eq('whitelist list keeps strings only', await X.listWhitelist('abcd12345678'), ['203.0.113.5', '10.0.0.0/8']);
+
+  // HTTP 200 without JSON (a maintenance page) is not a success
+  (globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => { throw new Error('html'); } });
+  const eHtml = await rejects(() => X.detachConnection('abcd12345678'));
+  eq('200 without a JSON answer → error, retryable, treated as an outage (status 0)', [eHtml instanceof X.XgodoError, eHtml?.retryable, eHtml?.status], [true, true, 0]);
+  (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init: { headers: Record<string, string>; body: string }) => {
+    calls.push({ url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ success: true }) };
+  };
 
   // production never follows a base override
   process.env.XGODO_API_BASE = 'http://127.0.0.1:9/api/v2';

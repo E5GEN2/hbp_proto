@@ -177,17 +177,23 @@ export const releaseProxyAction = guarded(async function releaseProxyAction(prox
   return r;
 });
 
-export const confirmManualUpstreamResetAction = guarded(async function confirmManualUpstreamResetAction(proxyId: string) {
+export const confirmManualUpstreamResetAction = guarded(async function confirmManualUpstreamResetAction(proxyId: string, kind?: string) {
   const actor = await getAdminActor();
-  const r = await T.confirmManualUpstreamReset({ proxyId, actor });
+  const r = await T.confirmManualUpstreamReset({ proxyId: String(proxyId), actor, kind: kind === 'override' ? 'override' : 'confirm' });
   bust();
   return r;
 });
 
 // Runs the provider reset of one proxy now instead of at the next sweep.
 export const retryUpstreamResetAction = guarded(async function retryUpstreamResetAction(proxyId: string) {
-  await getAdminActor();
-  const r = await runUpstreamReset(String(proxyId), { force: true });
+  const actor = await getAdminActor();
+  const id = String(proxyId);
+  const r = await runUpstreamReset(id, { force: true });
+  // Who started it, and how it ended (no secret values in the text).
+  if (r.state !== 'none') {
+    await prisma.log.create({ data: { actorId: actor.id, action: 'PROXY.UPSTREAM_RESET_RETRY', objectType: 'PROXY', objectId: id,
+      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
+  }
   bust();
   if (r.state === 'failed') throw new Error(r.message || 'Reset failed');
   return { ok: true, state: r.state };
@@ -294,10 +300,12 @@ export const registerProxiesAction = guarded(async function registerProxiesActio
 });
 
 export const updateProxyCredentialsAction = guarded(async function updateProxyCredentialsAction(
-  proxyId: string, input: { password: string; rotationUrl: string | null },
+  proxyId: string, input: { password: string; rotationUrl: string | null; loaded?: { password: string; rotationUrl: string | null } },
 ) {
   const actor = await getAdminActor();
-  const r = await T.updateProxyCredentials({ proxyId, password: input.password, rotationUrl: input.rotationUrl, actor });
+  const loaded = input.loaded && typeof input.loaded.password === 'string'
+    ? { password: input.loaded.password, rotationUrl: typeof input.loaded.rotationUrl === 'string' ? input.loaded.rotationUrl : null } : undefined;
+  const r = await T.updateProxyCredentials({ proxyId, password: input.password, rotationUrl: input.rotationUrl, loaded, actor });
   bust();
   return r;
 });
@@ -321,7 +329,11 @@ export const bulkProxyAction = guarded(async function bulkProxyAction(kindIn: st
   };
   const result: ProxyBulkResult = { ok: [], failed: [] };
   for (const id of ids) {
-    try { await run(id); result.ok.push(id); }
+    try {
+      const r = await run(id) as { resetQueued?: boolean } | undefined;
+      result.ok.push(id);
+      if (r?.resetQueued) (result.queued ??= []).push(id);
+    }
     catch (e) {
       console.error(`[bulkProxy:${kind}] ${id}`, e);
       const code = (e as { code?: string })?.code;

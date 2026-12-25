@@ -54,11 +54,13 @@ export const PROXY_BULK_NEEDS_REASON: Record<ProxyBulkKind, boolean> = {
 };
 
 export const PROXY_BULK_DONE: Record<ProxyBulkKind, string> = {
-  returnToPool: 'Returned to pool or queued for the credential reset', markHealthy: 'Marked healthy', maintenanceOn: 'Maintenance started',
+  returnToPool: 'Returned to pool', markHealthy: 'Marked healthy', maintenanceOn: 'Maintenance started',
   maintenanceOff: 'Maintenance ended', release: 'Released', markFaulty: 'Marked faulty', delete: 'Deleted',
 };
 
-export type ProxyBulkResult = { ok: string[]; failed: { id: string; error: string }[] };
+// queued = done, but the proxy first waits for the credential reset at the
+// provider and enters the pool after it (a subset of ok).
+export type ProxyBulkResult = { ok: string[]; failed: { id: string; error: string }[]; queued?: string[] };
 
 /** Validates the input of one bulk call; returns the cleaned id list. */
 export function checkProxyBulkInput(kind: unknown, ids: unknown, reason: unknown): { kind: ProxyBulkKind; ids: string[]; reason: string } {
@@ -75,5 +77,6 @@ export function checkProxyBulkInput(kind: unknown, ids: unknown, reason: unknown
 /** One line for the toast / result panel. */
 export function proxyBulkSummary(kind: ProxyBulkKind, r: ProxyBulkResult): string {
   const total = r.ok.length + r.failed.length;
-  return `${PROXY_BULK_DONE[kind]} · ${r.ok.length}/${total} done${r.failed.length ? ` · ${r.failed.length} not done` : ''}`;
+  const q = r.queued?.length ?? 0;
+  return `${PROXY_BULK_DONE[kind]} · ${r.ok.length}/${total} done${q ? ` · ${q} of them wait for the credential reset first` : ''}${r.failed.length ? ` · ${r.failed.length} not done` : ''}`;
 }

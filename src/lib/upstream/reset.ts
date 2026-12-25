@@ -82,7 +82,7 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
 
     let step = p.upstreamResetStep;
     let deviceId = p.upstreamDeviceId;
-    let attached = true;
+    const note = (detail: string) => prisma.log.create({ data: { actorId: null, action: 'PROXY.UPSTREAM_RESET_STEP', objectType: 'PROXY', objectId: proxyId, detail } }).catch(() => undefined);
 
     // While the connection is still on its phone: learn the device (needed to
     // put it back) and remove the previous client's allowed IPs at the
@@ -95,7 +95,6 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
         deviceId = conn.deviceId;
         await save({ upstreamDeviceId: deviceId });
       }
-      attached = !!conn.deviceId;
       if (!deviceId) throw new FinalError(`Xgodo connection ${ref.connectionId} is not attached to a phone, and its phone is not known here. Attach it at Xgodo, then press Retry.`);
       inTime();
       for (const ip of await X.listWhitelist(ref.connectionId)) { inTime(); await X.removeWhitelist(ref.connectionId, ip); }
@@ -106,6 +105,7 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
       if (s === 'password') {
         const password = await X.rotatePassword(ref.connectionId);
         await save({ password, passwordRotatedAt: new Date(), upstreamResetStep: step + 1 });
+        await note('Password changed at Xgodo by the credential reset (step 1 of 4)');
       } else if (s === 'link') {
         if (ref.linkId) {
           let link: { id: string; url: string };
@@ -117,12 +117,21 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
             throw e;
           }
           await save({ rotationUrl: link.url || xgodoRotateUrl(link.id), ipRotatedAt: new Date(), upstreamResetStep: step + 1 });
+          await note('Rotation link changed at Xgodo by the credential reset (step 2 of 4)');
         } else {
           await save({ upstreamResetStep: step + 1 });
         }
       } else if (s === 'detach') {
-        // Already off its phone (an earlier run cut it and could not save that): nothing to cut.
-        if (attached) await X.detachConnection(ref.connectionId);
+        // Read the connection again, now: only a connection that is off its
+        // phone at this moment has nothing to cut (an earlier run cut it and
+        // could not save that). An older reading must not skip the cut.
+        const live = (await X.listConnections()).find(c => c.connectionId === ref.connectionId);
+        if (!live) throw new FinalError(`Xgodo has no connection ${ref.connectionId} on this account.`);
+        if (live.deviceId) {
+          if (live.deviceId !== deviceId) { deviceId = live.deviceId; await save({ upstreamDeviceId: deviceId }); }
+          inTime();
+          await X.detachConnection(ref.connectionId);
+        }
         await save({ upstreamResetStep: step + 1 });
       } else {
         if (!deviceId) throw new FinalError('The phone of this connection is not known here. Attach the connection to its phone at Xgodo, then confirm the manual reset.');
@@ -166,15 +175,17 @@ export type ResetBatch = {
   failed: ResetOutcome[];
   /** Proxies the system cannot reset by itself; they wait for an admin. */
   manual: string[];
-  /** One line when the whole step could not work (no token, provider down). */
+  /** One line when the provider could not be reached in this run. */
   blocked: string | null;
+  /** Xgodo proxies that wait only because the server has no API token. */
+  noToken: number;
 };
 
 /** Sweep step: every pending reset that is due. One proxy at a time — the
  *  provider documents no rate limit, so the portal stays gentle. */
 export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
   const started = Date.now();
-  let done = 0; const failed: ResetOutcome[] = []; let blocked: string | null = null;
+  let done = 0; const failed: ResetOutcome[] = []; let blocked: string | null = null; let noToken = 0;
   const sel = { id: true, username: true, rotationUrl: true } as const;
   const order = [{ upstreamResetClaimedAt: { sort: 'asc', nulls: 'first' } }, { upstreamResetSince: 'asc' }] as const;
 
@@ -182,13 +193,11 @@ export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
     // No token: nothing can be sent. Proxies the API could never reset are
     // still told apart (they need an admin either way); the rest just wait.
     const rows = await prisma.proxy.findMany({ where: resetQueueWhere(started), select: sel });
-    let waiting = 0;
     for (const r of rows) {
-      if (xgodoRef(r)) { waiting++; continue; }
+      if (xgodoRef(r)) { noToken++; continue; }
       const o = await runUpstreamReset(r.id);
       if (o.state === 'failed') failed.push(o);
     }
-    if (waiting) blocked = `${RESET_COPY.noToken} ${waiting} ${waiting === 1 ? 'proxy waits' : 'proxies wait'}, out of sale.`;
   } else {
     const rows = await prisma.proxy.findMany({ where: resetQueueWhere(started), orderBy: [...order], take: limit, select: sel });
     let connections: X.XgodoConnection[] | undefined;
@@ -211,5 +220,5 @@ export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
     }
   }
   const manual = (await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: true }, select: { id: true }, orderBy: { upstreamResetSince: 'asc' } })).map(r => r.id);
-  return { done, failed, manual, blocked };
+  return { done, failed, manual, blocked, noToken };
 }

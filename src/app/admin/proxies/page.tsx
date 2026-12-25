@@ -1,3 +1,4 @@
+import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
 import { notFound, redirect } from 'next/navigation';
@@ -88,6 +89,8 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     clientId ? prisma.proxy.count({ where: { AND: [baseWhere, historyScope] } }) : Promise.resolve(0),
     prisma.catalogItem.findMany({ where: { kind: { in: ['CARRIER', 'REGION', 'POOL'] } } }),
   ]);
+  // A failed reset, or a queue that cannot move because the server has no API token.
+  const resetWarn = resetStuck > 0 || (resetQueue > 0 && !xgodoConfigured());
   const carriers = catalogItems.filter(c => c.kind === 'CARRIER').map(c => c.value);
   const regions = catalogItems.filter(c => c.kind === 'REGION').map(c => c.value);
   const pools = catalogItems.filter(c => c.kind === 'POOL').map(c => c.value);
@@ -161,7 +164,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
             {/* Out of sale until the password and rotation link are changed at the
                 provider. Shown only when there is something in it; emphasised
                 when a reset failed. */}
-            {!clientId && (resetQueue > 0 || searchParams.health === 'reset') && tabLink({ health: 'reset' }, resetStuck > 0 ? '⚠ Reset queue' : 'Reset queue', resetQueue, searchParams.health === 'reset', resetStuck > 0)}
+            {!clientId && (resetQueue > 0 || searchParams.health === 'reset') && tabLink({ health: 'reset' }, resetWarn ? '⚠ Reset queue' : 'Reset queue', resetQueue, searchParams.health === 'reset', resetWarn)}
             {clientId ? tabLink({ history: '1' }, 'History', historyCount, historyMode) : null}
           </div>
 

@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
-import { resetState, xgodoRef, nextResetStep, RESET_STEPS, manualConfirmMode, RESET_COPY } from '@/lib/upstream/reset-rules';
+import { resetState, xgodoRef, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
@@ -41,7 +41,9 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   };
   const resetNext = nextResetStep(proxy.upstreamResetStep);
   const resetCanRun = resetLinked && xgodoConfigured();
-  const resetMode = manualConfirmMode({ linked: resetCanRun, step: proxy.upstreamResetStep, manual: proxy.upstreamResetManual });
+  const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep });
+  // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.
+  const resetBad = reset === 'failed' || (reset === 'pending' && !resetCanRun);
 
   return (
     <>
@@ -57,7 +59,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
             <div className="detail-chips">
               <span className={`chip ${proxy.status.toLowerCase()}`}>{cap(proxy.status)}</span>
               <span className={`chip ${healthChip}`}>{cap(proxy.health)}</span>
-              {reset !== 'none' && <span className={`chip ${reset === 'failed' ? 'faulty' : 'muted'}`}>{reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
+              {reset !== 'none' && <span className={`chip ${resetBad ? 'faulty' : 'muted'}`}>{reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
             </div>
           </div>
           <div className="detail-header-actions">
@@ -77,26 +79,32 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
         </div>
 
         {reset !== 'none' && (
-          <div className={`exc-banner${reset === 'failed' ? ' danger' : ''}`} style={{ marginTop: 16 }}>
+          <div className={`exc-banner${resetBad ? ' danger' : ''}`} style={{ marginTop: 16 }}>
             <div className="exc-banner-body">
               <div className="exc-banner-title">
-                {reset === 'failed' ? 'Credential reset failed — this proxy is not for sale' : 'Credential reset is waiting — this proxy is not for sale yet'}
+                {reset === 'failed' ? 'Credential reset failed — this proxy is not for sale'
+                  : resetBad ? 'Credential reset cannot run — this proxy is not for sale'
+                  : 'Credential reset is waiting — this proxy is not for sale yet'}
               </div>
               <div className="exc-banner-desc">
                 {proxy.upstreamResetError
                   ? (/[.!?]$/.test(proxy.upstreamResetError.trim()) ? proxy.upstreamResetError.trim() : `${proxy.upstreamResetError.trim()}.`)
-                  : 'The password and the rotation link of the last client are changed at Xgodo, then open sessions are cut. The system does this on its next run, within 5 minutes.'}
+                  : !resetLinked ? RESET_COPY.notLinked
+                  : !resetCanRun ? RESET_COPY.noToken
+                  : 'The password and the rotation link of the last client are changed at Xgodo, then open sessions are cut. The system does this on one of its next runs (every 5 minutes; many proxies at once take longer).'}
                 {' '}
                 {resetLinked && resetNext && <>Next step: {resetStepLabel[resetNext]} ({proxy.upstreamResetStep} of {RESET_STEPS.length} done). </>}
                 {proxy.upstreamResetAttempts > 0 && <>Attempts: {proxy.upstreamResetAttempts}. </>}
-                {proxy.upstreamResetManual ? 'The system does not retry this by itself. ' : reset === 'failed' ? 'The system retries it by itself. ' : ''}
+                {!resetCanRun ? '' : proxy.upstreamResetManual ? 'The system does not retry this by itself. ' : reset === 'failed' ? 'The system retries it by itself. ' : ''}
                 {proxy.upstreamResetSince && <>Waiting since {fmtAdminStamp(proxy.upstreamResetSince)}. </>}
-                {!proxy.upstreamResetReturn ? 'After the reset it stays released until you return it to the pool.'
-                  : resetCanRun && proxy.upstreamResetManual ? 'If Retry finishes the reset, the proxy returns to the pool by itself; after a manual confirmation it stays released until you return it.'
-                  : 'After the reset it returns to the pool by itself.'}
+                {!(proxy.status === 'RELEASED' && proxy.health === 'HEALTHY') ? `After the reset it keeps its status (${cap(proxy.status)}).`
+                  : !proxy.upstreamResetReturn ? 'After the reset it stays released until you return it to the pool.'
+                  : resetLinked ? 'When the system finishes the reset, the proxy returns to the pool by itself.'
+                  : 'After you confirm the manual reset it returns to the pool.'}
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                <UpstreamResetButtons proxyId={proxy.id} canRetry={resetCanRun} mode={resetMode} toPool={!resetCanRun && proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY'} />
+                <UpstreamResetButtons proxyId={proxy.id} canRetry={resetCanRun} options={resetOptions} step={proxy.upstreamResetStep}
+                  toPool={proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY'} />
               </div>
             </div>
           </div>

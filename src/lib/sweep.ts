@@ -18,7 +18,7 @@ import { heldPastGrace } from './renewal-charge';
 import { releaseProxyRow } from './upstream/release';
 import { releasedProxyData } from './upstream/reset-rules';
 import { runUpstreamResets } from './upstream/reset';
-import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, type SweepError } from './sweep-guard';
+import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, shouldRemindResets, formatResetReminder, type SweepError } from './sweep-guard';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
 import { maskEmail } from './auth-audit';
 
@@ -117,6 +117,7 @@ let running = false;
 // 5-minute run. In-memory: a restart
 // re-alerts once, which is the right bias.
 let lastErrorAlert: { signature: string; at: number } | null = null;
+let lastResetReminder: { count: number; at: number } | null = null;
 
 export async function runSweep(): Promise<SweepResult> {
   const ranAt = new Date().toISOString();
@@ -834,10 +835,14 @@ export async function runSweep(): Promise<SweepResult> {
       upstreamResets = r.done;
       for (const f of r.failed) errors.push({ step: '7 upstream reset', id: f.proxyId, message: (f.final ? 'NOT retried, needs an admin — ' : '') + (f.message ?? 'reset failed') });
       if (r.blocked) errors.push({ step: '7 upstream reset', id: null, message: r.blocked });
-      // Repeated on every run (the alert throttle makes that one message an
-      // hour) for as long as proxies are out of sale and wait for a person.
-      if (r.manual.length) errors.push({ step: '7 upstream reset · waits for an admin', id: null,
-        message: `${r.manual.length} ${r.manual.length === 1 ? 'proxy is' : 'proxies are'} out of sale until an admin finishes the credential reset (not retried by the system): ${r.manual.slice(0, 10).join(', ')}${r.manual.length > 10 ? '…' : ''}. Admin → Proxies → Reset queue.` });
+      // Proxies that wait for a person are a standing state, not an error of
+      // this run: own reminder, own pace (sweep-guard.ts). The marker is set
+      // only by a delivered message.
+      const waiting = r.manual.length + r.noToken;
+      if (waiting === 0) lastResetReminder = null;
+      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken))) {
+        lastResetReminder = { count: waiting, at: Date.now() };
+      }
     });
 
     return {

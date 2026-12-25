@@ -55,9 +55,11 @@ const SWITCH_CONFIRM: Record<SystemSwitchKey, { on?: { title: string; impact: st
       title: 'Change password and rotation link when a rental ends?',
       impact: [
         'A proxy that leaves an order (cancel, end, expiry, replace, release) does not return to the pool at once: it waits as Released until its password and rotation link were changed at Xgodo and its open sessions were cut',
-        'This normally takes under 5 minutes. If the provider does not answer, the proxy stays out of sale, the system retries, and you get an alert',
+        'One proxy normally takes under 5 minutes; a large order takes several runs (up to 25 proxies per 5-minute run). If the provider does not answer, the proxy stays out of sale, the system retries, and you get an alert',
         'A proxy that is not an Xgodo proxy always waits for you: reset it by hand and confirm on its page',
         'Needs XGODO_API_TOKEN on the server. Without it every released proxy waits',
+        'Proxies that are in the pool now are NOT changed: they keep the password and link of their last client until their next rental ends. Released proxies that never had a reset get one when you return them to the pool',
+        'Also at every release, with this switch on or off: the allowed IPs and the label the client set on the proxy are removed',
       ],
       label: 'Switch on',
     },
@@ -65,7 +67,7 @@ const SWITCH_CONFIRM: Record<SystemSwitchKey, { on?: { title: string; impact: st
       title: 'Stop changing credentials when a rental ends?',
       impact: [
         'Released proxies return to the pool at once with the SAME password and rotation link the last client had',
-        'Resets that are already waiting stay as they are; finish them on each proxy page',
+        'Resets that are already waiting are still finished by the system: calls to Xgodo go on until the queue is empty, and those proxies return to the pool after their reset',
       ],
       label: 'Switch off',
     },

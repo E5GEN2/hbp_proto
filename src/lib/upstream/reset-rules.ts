@@ -128,25 +128,45 @@ export function needsResetBeforePool(lastReleasedAt: Date | null, securityResetA
   return !securityResetAt || securityResetAt.getTime() <= lastReleasedAt.getTime();
 }
 
-/** What "Confirm manual reset" does.
- *  - close: the system cannot do this reset (not an Xgodo proxy, no token, or
- *    a final provider refusal). The admin's word closes it.
- *  - handover: the admin changed the password by hand; the system still
- *    changes the link, cuts the sessions and returns the proxy.
- *  - wait: the system already changed the credentials and is cutting the
- *    sessions / re-attaching the phone. Nothing to confirm — Retry instead. */
-export type ManualConfirmMode = 'close' | 'handover' | 'wait';
+/** What an admin may do by hand with a waiting reset. Decided from the proxy
+ *  itself (is it an Xgodo proxy, how far did the system get), never from what
+ *  is convenient: a proxy whose sessions the system did not cut, or that may
+ *  be off its phone, never goes back to the pool on an admin's click alone.
+ *  - close: not an Xgodo proxy. The admin changed the credentials at its
+ *    provider; their word closes the reset, and the proxy returns to the pool
+ *    if the release asked for that.
+ *  - handover: an Xgodo proxy on which the system changed nothing yet. The
+ *    admin changed the password by hand; the system does the rest.
+ *  - override: any Xgodo proxy — "close without the system". The reset is
+ *    closed, the proxy STAYS released; the admin checks it before a return to
+ *    the pool. The way out when the provider never recovers or the line is
+ *    retired. */
 export const DETACH_STEP = RESET_STEPS.indexOf('detach');
-export function manualConfirmMode(p: { linked: boolean; step: number; manual: boolean }): ManualConfirmMode {
-  if (!p.linked || p.manual) return 'close';
-  return p.step < DETACH_STEP ? 'handover' : 'wait';
+export type ManualOptions = { close: boolean; handover: boolean; override: boolean };
+export function manualOptions(p: { xgodo: boolean; canRun: boolean; step: number }): ManualOptions {
+  if (!p.xgodo) return { close: true, handover: false, override: false };
+  return { close: false, handover: p.canRun && p.step === 0, override: true };
+}
+
+/** A rotation URL that points at Xgodo but not in the one shape the API can
+ *  use (https://xgodo.com/ip-rotate/<24 hex>). Saved like that, the proxy
+ *  would silently stop being resettable. */
+export function xgodoLinkShapeError(rotationUrl: string | null | undefined): string | null {
+  if (!rotationUrl) return null;
+  let host = '';
+  try { host = new URL(rotationUrl).hostname.toLowerCase(); } catch { return null; }
+  if (host !== XGODO_ROTATE_HOST && !host.endsWith(`.${XGODO_ROTATE_HOST}`)) return null;
+  return xgodoLinkId(rotationUrl) ? null : `An Xgodo rotation link must look like https://${XGODO_ROTATE_HOST}/ip-rotate/<link id> — copy it from the Xgodo device page as it is.`;
 }
 
 export const RESET_COPY = {
   linkGone: 'Xgodo does not know the stored rotation link any more (it was changed there, and the new one was not saved here). Copy the new link from the Xgodo device page with Edit, then press Retry.',
   samePassword: 'The password saved on this proxy is still the one the previous client had. Change it at the provider, save the new one here with Edit, then confirm.',
   running: 'A reset run is working on this proxy right now. Try again in a few minutes.',
-  waitForSystem: 'The credentials are already changed. The system is now cutting the sessions and putting the connection back on its phone — use Retry, not a manual confirmation.',
+  waitForSystem: 'The system already started this reset and finishes it by itself — use Retry. If the provider cannot finish it, use "Close without the system".',
+  editWhileRunning: 'A reset run is working on this proxy right now and may change these values. Try again in a few minutes.',
+  editStale: 'The password or the rotation link of this proxy changed after you opened this form (the credential reset saved new values). Reload the page and edit again.',
+  resetOpen: 'has a credential reset waiting — finish it first',
   refuseDelete: 'The credential reset of this proxy is not finished — finish or confirm it first, then delete.',
   notLinked: 'Not an Xgodo proxy (login or rotation link has another shape). Change the password and the rotation link at the provider by hand, save them here, then confirm the manual reset.',
   noToken: 'XGODO_API_TOKEN is not set on the server. The reset waits; nothing was changed at the provider.',

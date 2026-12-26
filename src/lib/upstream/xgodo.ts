@@ -75,6 +75,31 @@ export async function listConnections(): Promise<XgodoConnection[]> {
   }));
 }
 
+/** What Xgodo last heard from a phone. `online` is the phone's app talking
+ *  to Xgodo — it does NOT prove that the proxy through the phone works (only
+ *  a request through the proxy does). null = the account has no such phone. */
+export async function deviceStatus(deviceId: string): Promise<{ name: string | null; online: boolean; agentConnected: boolean } | null> {
+  const token = process.env.XGODO_API_TOKEN;
+  if (!token) throw new XgodoError('XGODO_API_TOKEN is not set', 0, true);
+  let res: Response;
+  try {
+    res = await fetch(`${base()}/devices/status?remote_device_id=${encodeURIComponent(deviceId)}`, {
+      headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS), cache: 'no-store',
+    });
+  } catch (e) {
+    throw new XgodoError(`Xgodo /devices/status: no answer (${(e as Error)?.name || 'network error'})`, 0, true);
+  }
+  let json: { success?: unknown; devices?: unknown } | null = null;
+  try { json = await res.json(); } catch { /* not JSON */ }
+  if (!res.ok || !json || json.success !== true || !Array.isArray(json.devices)) {
+    throw new XgodoError(`Xgodo /devices/status: HTTP ${res.status}${res.ok ? ' without a device list' : ''}`, res.ok ? 0 : res.status, res.ok || res.status >= 500 || res.status === 429);
+  }
+  // The filter is the provider's; the id is matched here again all the same.
+  const d = (json.devices as Record<string, unknown>[]).find(x => x && x.remote_device_id === deviceId);
+  if (!d) return null;
+  return { name: typeof d.name === 'string' ? d.name.slice(0, 60) : null, online: d.online === true, agentConnected: d.agent_connected === true };
+}
+
 /** New password, chosen by Xgodo. Open sessions keep the old one until they
  *  close — see triggerRotation. */
 export async function rotatePassword(connectionId: string): Promise<string> {

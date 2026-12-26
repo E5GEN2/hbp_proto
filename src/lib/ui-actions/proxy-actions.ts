@@ -9,3 +9,4 @@ export const removeWhitelistIpAction = unwrapAction(S.removeWhitelistIpAction);
 export const updateAutoRotateAction = unwrapAction(S.updateAutoRotateAction);
 export const updateProxyLabelAction = unwrapAction(S.updateProxyLabelAction);
 export const logCredentialViewAction = unwrapAction(S.logCredentialViewAction);
+export const checkProxyAction = unwrapAction(S.checkProxyAction);

@@ -73,14 +73,17 @@ export function shouldRemindResets(last: { ids: string[]; at: number } | null, i
   return ids.some(id => !known.has(id)) || nowMs - last.at >= RESET_REMINDER_MS;
 }
 
-export function formatResetReminder(manualIds: string[], noTokenIds: string[]): string {
+export function formatResetReminder(manualIds: string[], noTokenIds: string[], noAnswerIds: string[] = []): string {
   const list = (ids: string[]) => `${ids.slice(0, 10).map(esc).join(', ')}${ids.length > 10 ? '…' : ''}`;
-  const lines: string[] = ['🔑 <b>Proxies out of sale: credential reset needs a person</b>'];
+  const lines: string[] = [manualIds.length || noTokenIds.length ? '🔑 <b>Proxies out of sale: credential reset needs a person</b>' : '🔑 <b>Proxies out of sale after the credential reset</b>'];
   if (manualIds.length) {
     lines.push(`• ${manualIds.length} ${manualIds.length === 1 ? 'proxy waits' : 'proxies wait'} for an admin (the system does not retry these): ${list(manualIds)}`);
   }
   if (noTokenIds.length) {
     lines.push(`• ${noTokenIds.length} Xgodo ${noTokenIds.length === 1 ? 'proxy waits' : 'proxies wait'} because XGODO_API_TOKEN is not set on the server: ${list(noTokenIds)}`);
+  }
+  if (noAnswerIds.length) {
+    lines.push(`• ${noAnswerIds.length} ${noAnswerIds.length === 1 ? 'proxy has' : 'proxies have'} new credentials but ${noAnswerIds.length === 1 ? 'does' : 'do'} not answer a test request for 15 minutes or more (the system keeps testing; check the phone): ${list(noAnswerIds)}`);
   }
   lines.push('Admin → Proxies → Reset queue. This reminder repeats every 3 hours while any wait.');
   return lines.join('\n');

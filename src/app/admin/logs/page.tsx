@@ -20,7 +20,7 @@ const LOG_ACTION_CHIP: Record<string, string> = {
   'PROXY.RELEASE': 'released',
   'PLAN.UPDATE': 'active', 'PLAN.CREATE': 'new', 'PLAN.DELETE': 'suspended',
   'CLIENT.BLOCK': 'suspended', 'CLIENT.UNBLOCK': 'active', 'CLIENT.RISK_UPDATE': 'pending',
-  'CRON.HEALTH_CHECK': 'provisioning', 'FLAG.UPDATE': 'active', 'PROVIDER.UPDATE': 'active',
+  'CRON.HEALTH_CHECK': 'provisioning', 'PROXY.HEALTH_CHECK': 'provisioning', 'PROXY.NO_ANSWER': 'faulty', 'PROXY.ANSWERS_AGAIN': 'healthy', 'FLAG.UPDATE': 'active', 'PROVIDER.UPDATE': 'active',
   'AUTH.LOGIN': 'assigned', 'AUTH.LOGIN_FAILED': 'failed', 'AUTH.LOGIN_THROTTLED': 'failed',
   'CLIENT.DELETE': 'suspended',
 };

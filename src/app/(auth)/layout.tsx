@@ -3,12 +3,6 @@ import { Suspense } from 'react';
 import { BRAND_NAME } from '@/lib/brand';
 import { SiteLogo } from './SiteLogo';
 import { SiteBacklink } from './SiteBacklink';
-import { getActivePromo } from '@/lib/promo-banner';
-import { getAnnouncement } from '@/lib/announcement';
-import { AuthPromoRail } from '@/components/promo/PromoBanner';
-
-// The trial rail reads the active promo plan at request time.
-export const dynamic = 'force-dynamic';
 
 // Group default title (login + forgot/reset/verify inherit it). Register overrides
 // via its own nested layout. Brand comes from the env-driven config so the future
@@ -18,9 +12,10 @@ export const metadata: Metadata = { title: `Sign in — ${BRAND_NAME}` };
 // Auth shell, styled to match the marketing site: same cream + dotted background,
 // the Comet logo pill at the top (same place as the site nav), an optional
 // back-to-site link, and the auth card centred. (Demo credentials card removed
-// for launch — owner ask 2026-07-29.)
-export default async function AuthLayout({ children }: { children: React.ReactNode }) {
-  const [promo, announcement] = await Promise.all([getActivePromo(), getAnnouncement().catch(() => null)]);
+// for launch — owner ask 2026-07-29.) No trial banner here (owner decision
+// 2026-12-26): it distracts from the form; the landing page and the client
+// portal carry it.
+export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="theme-client auth-page">
       {/* Same font the marketing site loads — the Comet logo SVG text is set in
@@ -38,13 +33,6 @@ export default async function AuthLayout({ children }: { children: React.ReactNo
           <SiteBacklink />
         </Suspense>
       </header>
-      {promo && (
-        <div className="auth-promo">
-          <Suspense fallback={null}>
-            <AuthPromoRail promo={promo} motionSec={announcement?.motionSec ?? 0} />
-          </Suspense>
-        </div>
-      )}
       <main className="auth-main">{children}</main>
     </div>
   );

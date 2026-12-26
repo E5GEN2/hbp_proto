@@ -3055,9 +3055,6 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
   .promo-fx-run .promo-fx, .promo-fx-run .promo-rail__price, .promo-fx-run .arr { animation: none; background-image: none; -webkit-text-fill-color: currentColor; }
 }
-/* Sign-in pages: same row geometry as .auth-topbar */
-.auth-promo { width: min(1240px, 100% - 112px); margin: 0 auto; }
-@media (max-width: 920px) { .auth-promo { width: min(1240px, 100% - 48px); } }
 @media (max-width: 820px) {
   .promo-rail { margin-top: 8px; gap: 10px; padding: 5px 6px 5px 12px; }
   .promo-rail--plans { margin-top: 14px; }

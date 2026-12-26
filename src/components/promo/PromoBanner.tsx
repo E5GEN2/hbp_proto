@@ -1,10 +1,8 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useSearchParams } from 'next/navigation';
-import { promoCheckoutPath, PROMO_PHONE_SVG, type ActivePromo } from '@/lib/promo';
-import { acquisitionFromLink } from '@/lib/acquisition';
-import { startPromoMotion } from '@/lib/promo-motion';
+import { usePathname } from 'next/navigation';
+import { promoCheckoutPath, type ActivePromo } from '@/lib/promo';
 
 // The banner has no close button (owner decision 2026-12-26). It leaves when
 // the plan is switched off, the client used the trial, or the client bought
@@ -28,39 +26,6 @@ function useGoneInTab(): boolean {
     return () => window.removeEventListener(GONE_EVENT, sync);
   }, []);
   return gone;
-}
-
-/** Sign-in / sign-up pages: the same rail as the public site. The button keeps
- *  the visitor on the page they are on and only sets where they land after. */
-export function AuthPromoRail({ promo, motionSec = 0 }: { promo: ActivePromo; motionSec?: number }) {
-  const pathname = usePathname();
-  const params = useSearchParams();
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => (box.current ? startPromoMotion(box.current.parentElement ?? box.current) : undefined), [motionSec, pathname]);
-  if (pathname !== '/login' && pathname !== '/register') return null;
-  const target = promoCheckoutPath(promo.planId);
-  const alreadyTargeted = params.get('return') === target;
-  // The link replaces ?return= only: where the visitor came from stays on it.
-  const src = acquisitionFromLink(params.get('src'), params.get('return'));
-  const keep = `${params.get('from') === 'site' ? '&from=site' : ''}${src ? `&src=${src}` : ''}`;
-  return (
-      <div ref={box} className="promo-rail promo-rail--auth" data-promo-rail={promo.planId} data-promo-motion={motionSec > 0 ? motionSec : undefined} role="region" aria-label="Trial offer">
-        <span className="promo-rail__tag">Trial</span>
-        <span style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: PROMO_PHONE_SVG }} />
-        <span className="promo-rail__text">
-          <span className="promo-rail__long promo-fx">{promo.text}</span><span className="promo-rail__short promo-fx">{promo.termLabel}</span>
-        </span>
-        <b className="promo-rail__price">— {promo.price}</b>
-        {alreadyTargeted
-          ? <span className="promo-rail__note">
-              <span className="promo-rail__long">{pathname === '/login' ? 'Sign in to start' : 'Create an account to start'}</span>
-              <span className="promo-rail__short">{pathname === '/login' ? 'Sign in below' : 'Sign up below'}</span>
-            </span>
-          : <Link className="promo-rail__cta" href={`${pathname}?return=${encodeURIComponent(target)}${keep}`}>
-              <span className="promo-rail__long">Start trial</span><span className="promo-rail__short">Start</span> <span className="arr">→</span>
-            </Link>}
-      </div>
-  );
 }
 
 /** Client portal: a bar above the page, in portal tokens. The layout passes a

@@ -52,7 +52,7 @@ export async function MarketingLanding() {
   const [announcement, activePromo] = await Promise.all([getAnnouncement(), getActivePromo()]);
   const html = renderMarketingBody({
     promo: renderPromoHtml(announcement),
-    promoRail: activePromo ? renderPromoRailHtml(activePromo) : '',
+    promoRail: activePromo ? renderPromoRailHtml(activePromo, announcement.motionSec) : '',
     signInHref: SIGNIN_HREF,
     planCards,
   });

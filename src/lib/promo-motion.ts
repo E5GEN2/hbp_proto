@@ -1,0 +1,37 @@
+// The text motion of the public promo lines (nav promo, trial banner).
+// An element with `data-promo-motion="<seconds>"` gets the class
+// `promo-fx-run` for one run of the effect every that many seconds; the
+// effect itself is CSS (`.promo-fx*` in globals.css). No motion for a visitor
+// who asked the system to reduce it, and none while the tab is hidden.
+const RUN_MS = 1600;
+
+/** The intervals (seconds) an admin can choose; 0 = no motion. Kept in this
+ *  file because the settings form (a client component) reads it, and
+ *  lib/announcement.ts loads the database client. */
+export const MOTION_SECONDS = [0, 5, 10, 15, 30, 60] as const;
+export const coerceMotionSec = (v: unknown): number =>
+  (MOTION_SECONDS as readonly number[]).includes(Number(v)) ? Number(v) : 0;
+
+export function startPromoMotion(root: ParentNode): () => void {
+  if (typeof window === 'undefined') return () => {};
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return () => {};
+  const timers: number[] = [];
+  root.querySelectorAll<HTMLElement>('[data-promo-motion]').forEach((el, i) => {
+    const sec = Number(el.getAttribute('data-promo-motion'));
+    if (!(sec > 0)) return;
+    const run = () => {
+      if (document.hidden) return;
+      el.classList.remove('promo-fx-run');
+      void el.offsetWidth; // restart the CSS animation
+      el.classList.add('promo-fx-run');
+      timers.push(window.setTimeout(() => el.classList.remove('promo-fx-run'), RUN_MS));
+    };
+    // The first run comes soon after the page is shown; two lines on one page do not move at once.
+    // (the repeat starts from the first run, so the lines stay apart)
+    timers.push(window.setTimeout(() => {
+      run();
+      timers.push(window.setInterval(run, Math.max(sec * 1000, RUN_MS + 400)));
+    }, 1200 + i * 700));
+  });
+  return () => { timers.forEach(t => { window.clearTimeout(t); window.clearInterval(t); }); };
+}

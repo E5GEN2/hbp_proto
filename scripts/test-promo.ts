@@ -1,6 +1,8 @@
 // Standalone unit test for the promo plan rules (lib/promo.ts, np-coins.ts,
 // lib/expiry.ts trial labels). Run: npx tsx scripts/test-promo.ts
 import { promoBannerVisible, promoCheckoutPath, promoGuestHref, renderPromoRailHtml, orderCountsAsBought, promoOtherPlanWhere, promoInputError, PROMO_FORCED_FIELDS, promoOrderCountsAsUsed, promoUsedWhere, promoQtyOk, promoHeadlineText, PROMO_HEADLINE_MAX } from '../src/lib/promo';
+import { coerceAnnouncement, renderPromoHtml } from '../src/lib/announcement';
+import { MOTION_SECONDS, coerceMotionSec } from '../src/lib/promo-motion';
 import { CRYPTO_MIN_USD, NP_COINS, PROMO_COINS, PROMO_CRYPTO_FLOOR_USD, promoCoins, cryptoAmountAllowed, cryptoMinCopy } from '../src/lib/np-coins';
 import { expiryInfo, needsRenewal, canRenewNow, trialExpiryLabel } from '../src/lib/expiry';
 
@@ -107,6 +109,10 @@ eq('a trial label never says Expiring / Due / Renew', ['ACTIVE', 'EXPIRED'].flat
   eq('rail: links to sign-in with the trial checkout', html.includes('href="/login?return=%2Fcheckout%3Fplan%3DPLAN-VERI-TRIAL-1H"'), true);
   eq('rail: no close button, no script, no stored dismissal (owner decision 2026-12-26)', [/<button/.test(html), /<script/.test(html), /localStorage|dismiss|promo-rail__close/i.test(html)], [false, false, false]);
   eq('rail: ends with the action', html.endsWith('<span class="arr">→</span></a></div>'), true);
+  eq('rail: the phone icon sits between the tag and the text', /<span class="promo-rail__tag">Trial<\/span><svg class="promo-rail__icon"[^]*<\/svg><span class="promo-rail__text">/.test(html), true);
+  eq('rail: no motion mark by default', html.includes('data-promo-motion'), false);
+  eq('rail: motion every 10 s', renderPromoRailHtml({ planId: 'P', text: 't', price: '$1', termLabel: '1 hour' }, 10).includes(' data-promo-motion="10" '), true);
+  eq('rail: the moving text is marked', (html.match(/promo-fx/g) ?? []).length, 2);
   eq('rail: no "one per account" text on the banner', /one per account/i.test(html), false);
   const evil = renderPromoRailHtml({ planId: 'X"</script><script>alert(1)', text: 't', price: '$1', termLabel: '1 hour' });
   eq('rail: a hostile plan id cannot add a script tag', /<script|<\/script/.test(evil), false);
@@ -120,6 +126,16 @@ eq('a trial label never says Expiring / Due / Renew', ['ACTIVE', 'EXPIRED'].flat
   eq('bought: not paid yet, or cancelled before payment', ['NEW', 'AWAITING', 'CANCELLED'].map(status => orderCountsAsBought({ status, activatedAt: null })), [false, false, false]);
   eq('bought: cancelled or refunded after it was active still counts', orderCountsAsBought({ status: 'CANCELLED', activatedAt: at }), true);
   eq('bought: where-shape — this client, every plan but the trial, paid', promoOtherPlanWhere('USR-1', 'PLAN-T'), { clientId: 'USR-1', planId: { not: 'PLAN-T' }, OR: [{ activatedAt: { not: null } }, { status: { in: ['PROVISIONING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'PENDING_RENEWAL'] } }] });
+}
+
+// Site banner: text motion setting.
+{
+  eq('motion: allowed intervals', [...MOTION_SECONDS], [0, 5, 10, 15, 30, 60]);
+  eq('motion: anything else is off', [coerceMotionSec(10), coerceMotionSec('30'), coerceMotionSec(7), coerceMotionSec(-5), coerceMotionSec(undefined), coerceMotionSec('x')], [10, 30, 0, 0, 0, 0]);
+  eq('motion: an old stored banner has no motion', coerceAnnouncement({ enabled: true, text: 'a', href: '#plans', variant: 'promo' }).motionSec, 0);
+  const on = renderPromoHtml({ enabled: true, text: 'Sale', href: '#plans', variant: 'promo', motionSec: 15 });
+  eq('motion: nav line carries the interval and the moving text', [on.includes('<a class="nav__promo" href="#plans" data-promo-motion="15">'), on.includes('<span class="promo-fx" ')], [true, true]);
+  eq('motion: off = no mark on the nav line', renderPromoHtml({ enabled: true, text: 'Sale', href: '#plans', variant: 'promo', motionSec: 0 }).includes('data-promo-motion'), false);
 }
 
 console.log(`\npromo: ${pass} passed, ${fail} failed`);

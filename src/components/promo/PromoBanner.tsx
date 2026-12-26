@@ -1,8 +1,9 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { promoCheckoutPath, type ActivePromo } from '@/lib/promo';
+import { promoCheckoutPath, PROMO_PHONE_SVG, type ActivePromo } from '@/lib/promo';
+import { startPromoMotion } from '@/lib/promo-motion';
 
 // The banner has no close button (owner decision 2026-12-26). It leaves when
 // the plan is switched off, the client used the trial, or the client bought
@@ -30,17 +31,20 @@ function useGoneInTab(): boolean {
 
 /** Sign-in / sign-up pages: the same rail as the public site. The button keeps
  *  the visitor on the page they are on and only sets where they land after. */
-export function AuthPromoRail({ promo }: { promo: ActivePromo }) {
+export function AuthPromoRail({ promo, motionSec = 0 }: { promo: ActivePromo; motionSec?: number }) {
   const pathname = usePathname();
   const params = useSearchParams();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => (box.current ? startPromoMotion(box.current.parentElement ?? box.current) : undefined), [motionSec, pathname]);
   if (pathname !== '/login' && pathname !== '/register') return null;
   const target = promoCheckoutPath(promo.planId);
   const alreadyTargeted = params.get('return') === target;
   return (
-      <div className="promo-rail promo-rail--auth" data-promo-rail={promo.planId} role="region" aria-label="Trial offer">
+      <div ref={box} className="promo-rail promo-rail--auth" data-promo-rail={promo.planId} data-promo-motion={motionSec > 0 ? motionSec : undefined} role="region" aria-label="Trial offer">
         <span className="promo-rail__tag">Trial</span>
+        <span style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: PROMO_PHONE_SVG }} />
         <span className="promo-rail__text">
-          <span className="promo-rail__long">{promo.text}</span><span className="promo-rail__short">{promo.termLabel}</span>
+          <span className="promo-rail__long promo-fx">{promo.text}</span><span className="promo-rail__short promo-fx">{promo.termLabel}</span>
         </span>
         <b className="promo-rail__price">— {promo.price}</b>
         {alreadyTargeted

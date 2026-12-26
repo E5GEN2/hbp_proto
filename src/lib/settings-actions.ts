@@ -7,6 +7,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions, isAdminRole } from './auth';
 import { prisma } from './prisma';
 import { ANNOUNCEMENT_KEY, type Announcement, type AnnouncementVariant } from './announcement';
+import { coerceMotionSec } from './promo-motion';
 import { DEFAULT_TIER_GRACE_HOURS, REMINDER_DEFAULT_HOURS } from './grace';
 import {
   SYSTEM_SWITCHES, isSystemSwitchKey,
@@ -70,6 +71,7 @@ export const saveAnnouncementAction = guarded(async function saveAnnouncementAct
     text: String(data.text ?? '').slice(0, 200),
     href: String(data.href ?? '').slice(0, 300),
     variant: ANN_VARIANTS.includes(data.variant) ? data.variant : 'promo',
+    motionSec: coerceMotionSec(data.motionSec),
   };
   await prisma.$transaction([
     prisma.systemSetting.upsert({
@@ -80,7 +82,7 @@ export const saveAnnouncementAction = guarded(async function saveAnnouncementAct
     prisma.log.create({
       data: {
         actorId: actor.id, action: 'FLAG.UPDATE', objectType: 'SYSTEM', objectId: ANNOUNCEMENT_KEY,
-        detail: `Site banner ${value.enabled && value.text.trim() ? 'shown' : 'hidden'} · ${JSON.stringify(value.text)}`,
+        detail: `Site banner ${value.enabled && value.text.trim() ? 'shown' : 'hidden'} · ${JSON.stringify(value.text)} · text motion ${value.motionSec > 0 ? `every ${value.motionSec} s` : 'off'}`,
       },
     }),
   ]);

@@ -4,6 +4,7 @@ import { BRAND_NAME } from '@/lib/brand';
 import { SiteLogo } from './SiteLogo';
 import { SiteBacklink } from './SiteBacklink';
 import { getActivePromo } from '@/lib/promo-banner';
+import { getAnnouncement } from '@/lib/announcement';
 import { AuthPromoRail } from '@/components/promo/PromoBanner';
 
 // The trial rail reads the active promo plan at request time.
@@ -19,7 +20,7 @@ export const metadata: Metadata = { title: `Sign in — ${BRAND_NAME}` };
 // back-to-site link, and the auth card centred. (Demo credentials card removed
 // for launch — owner ask 2026-07-29.)
 export default async function AuthLayout({ children }: { children: React.ReactNode }) {
-  const promo = await getActivePromo();
+  const [promo, announcement] = await Promise.all([getActivePromo(), getAnnouncement().catch(() => null)]);
   return (
     <div className="theme-client auth-page">
       {/* Same font the marketing site loads — the Comet logo SVG text is set in
@@ -40,7 +41,7 @@ export default async function AuthLayout({ children }: { children: React.ReactNo
       {promo && (
         <div className="auth-promo">
           <Suspense fallback={null}>
-            <AuthPromoRail promo={promo} />
+            <AuthPromoRail promo={promo} motionSec={announcement?.motionSec ?? 0} />
           </Suspense>
         </div>
       )}

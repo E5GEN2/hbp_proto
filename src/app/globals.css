@@ -3016,17 +3016,14 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 /* Landing, Plans section: full width of the card grid. Above the decorative
    grid fragment. Measured against the section's own elements (1440 px):
    - space above = section head → cards (.section__head margin-bottom: 48px);
-   - height = the pull quote's gold bar (.pullbox__quote, 111.5 px);
-   - side inset = a plan card's (1px border + 20px padding = 21 px);
-   - the button = a card's "Buy now" (.plan__cta .btn): same width (one card
-     column: (grid - 2×14) / 3 - 42), height 39, radius 10, padding 12/18. */
+   - right inset of the button = a plan card's (1px border + 20px padding = 21 px);
+   - the button is as wide as a card's "Buy now" (.plan__cta .btn): one card
+     column, (grid - 2×14) / 3 - 42.
+   The height stays the slim rail's (owner decision 2026-12-26). */
 .promo-rail--plans { max-width: none; margin: 14px 0 0; position: relative; z-index: 1; }
 @media (min-width: 901px) {
-  .promo-rail--plans { margin-top: 48px; min-height: 111.5px; padding: 0 20px; gap: 18px; }
-  .promo-rail--plans .promo-rail__icon { width: 44px; height: 44px; margin: 0 -2px 0 2px; }
-  .promo-rail--plans .promo-rail__text { font-size: 17px; }
-  .promo-rail--plans .promo-rail__price { font-size: 17px; margin-left: -10px; }
-  .promo-rail--plans a.promo-rail__cta { flex: 0 0 calc((100% - 112px) / 3); padding: 12px 18px; border-radius: 10px; height: 39px; box-sizing: border-box; }
+  .promo-rail--plans { margin-top: 48px; padding-right: 20px; }
+  .promo-rail--plans a.promo-rail__cta { flex: 0 0 calc((100% - 112px) / 3); box-sizing: border-box; }
 }
 
 /* ── Text motion (Settings → Site banner → Text motion) ──────────────────────
@@ -3041,6 +3038,9 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 @keyframes promo-fx-pop { 0%, 100% { transform: scale(1); } 40% { transform: scale(1.14); } }
 @keyframes promo-fx-step { 0%, 100% { transform: translateX(0); } 45% { transform: translateX(5px); } }
 .promo-fx { display: inline-block; }
+/* An inline-block is cut, not ended with "…", by its parent: the box itself
+   carries the ellipsis of .promo-rail__text. */
+.promo-rail__text .promo-fx { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .promo-rail__short.promo-fx { display: none; }
 .promo-fx-run .promo-fx {
   background-image: linear-gradient(100deg, currentColor 0%, currentColor 40%, #F0D6A3 50%, currentColor 60%, currentColor 100%);
@@ -3064,6 +3064,8 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
   .promo-rail a.promo-rail__cta { padding: 8px 14px; }
   .promo-rail__price { margin-left: -6px; }
 }
+/* Smallest phones: the term label needs the icon's place. */
+@media (max-width: 359px) { .promo-rail__icon { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   .promo-rail__cta, .promo-rail__cta .arr { transition: none; }
 }

@@ -15,23 +15,31 @@ export const coerceMotionSec = (v: unknown): number =>
 export function startPromoMotion(root: ParentNode): () => void {
   if (typeof window === 'undefined') return () => {};
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return () => {};
-  const timers: number[] = [];
+  const stops: Array<() => void> = [];
   root.querySelectorAll<HTMLElement>('[data-promo-motion]').forEach((el, i) => {
     const sec = Number(el.getAttribute('data-promo-motion'));
     if (!(sec > 0)) return;
+    let off = 0;
+    let every = 0;
     const run = () => {
       if (document.hidden) return;
+      window.clearTimeout(off);
       el.classList.remove('promo-fx-run');
       void el.offsetWidth; // restart the CSS animation
       el.classList.add('promo-fx-run');
-      timers.push(window.setTimeout(() => el.classList.remove('promo-fx-run'), RUN_MS));
+      off = window.setTimeout(() => el.classList.remove('promo-fx-run'), RUN_MS);
     };
-    // The first run comes soon after the page is shown; two lines on one page do not move at once.
-    // (the repeat starts from the first run, so the lines stay apart)
-    timers.push(window.setTimeout(() => {
+    // The first run comes soon after the page is shown. Each next line starts
+    // one full run later, and the repeat counts from that start, so two lines
+    // on one page never move at the same time.
+    const first = window.setTimeout(() => {
       run();
-      timers.push(window.setInterval(run, Math.max(sec * 1000, RUN_MS + 400)));
-    }, 1200 + i * 700));
+      every = window.setInterval(run, Math.max(sec * 1000, 2 * (RUN_MS + 400)));
+    }, 1200 + i * (RUN_MS + 400));
+    stops.push(() => {
+      window.clearTimeout(first); window.clearTimeout(off); window.clearInterval(every);
+      el.classList.remove('promo-fx-run');
+    });
   });
-  return () => { timers.forEach(t => { window.clearTimeout(t); window.clearInterval(t); }); };
+  return () => { stops.forEach(stop => stop()); };
 }

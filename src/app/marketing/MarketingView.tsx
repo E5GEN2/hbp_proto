@@ -1,6 +1,5 @@
 'use client';
 import { useEffect, useRef } from 'react';
-import { PROMO_DISMISS_KEY } from '@/lib/promo';
 
 // Renders the ported marketing markup and re-attaches the design's only piece of
 // JS: the Privacy/Terms <dialog> open/close behaviour (the source <script> can't run
@@ -35,22 +34,6 @@ export function MarketingView({ html }: { html: string }) {
       };
       link.addEventListener('click', onClick);
       cleanups.push(() => link.removeEventListener('click', onClick));
-    });
-
-    // Trial rail: the close button remembers the dismissal per promo plan
-    // (lib/promo.ts PROMO_DISMISS_KEY); the rail's own inline script hides a
-    // dismissed rail before first paint on the next visit.
-    root.querySelectorAll<HTMLElement>('[data-promo-rail]').forEach((rail) => {
-      // Re-apply a remembered dismissal: hydration can restore the markup
-      // the inline script had already hidden.
-      try { if (localStorage.getItem(PROMO_DISMISS_KEY) === rail.getAttribute('data-promo-rail')) rail.hidden = true; } catch { /* storage blocked */ }
-      const btn = rail.querySelector('.promo-rail__close');
-      const onClick = () => {
-        try { localStorage.setItem(PROMO_DISMISS_KEY, rail.getAttribute('data-promo-rail') || ''); } catch { /* storage blocked */ }
-        rail.hidden = true;
-      };
-      btn?.addEventListener('click', onClick);
-      cleanups.push(() => btn?.removeEventListener('click', onClick));
     });
 
     root.querySelectorAll<HTMLDialogElement>('.legal-modal').forEach((d) => {

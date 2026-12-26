@@ -11,7 +11,7 @@ import { CRYPTO_MIN_USD, promoCoins } from '@/lib/np-coins';
 import { CompletePaymentActions } from './CompletePaymentActions';
 import { SoldOutModal } from '@/components/client/SoldOutModal';
 import { signalStructural } from '@/lib/nav-history';
-import { markPromoUsed } from '@/components/promo/PromoBanner';
+import { markPromoGone } from '@/components/promo/PromoBanner';
 import { track } from '@/lib/track-client';
 
 type PlanSummary = { id: string; name: string; region: string; carrier: string; price: number; autoProvision: boolean; available: number; autoRenewDefault: boolean };
@@ -225,7 +225,11 @@ export function CheckoutFlow({
       }
       if (!r.ok) throw new Error(j.error ?? `Order failed (HTTP ${r.status}) — please try again or contact support.`);
       setOrderId(j.orderId);
-      if (trial) markPromoUsed(plan.id); // the order now holds the one trial
+      // The trial bar leaves at once: a trial order holds the one trial, and an
+      // order of any other plan paid from the balance is a purchase. (A crypto
+      // order of another plan is a purchase only when paid: the server decides
+      // on the next page load.)
+      if (trial || !j.payment) markPromoGone();
       // Real crypto: the response carries the in-portal payment (address /
       // amount / expiry) — pay right here, settlement arrives via webhook.
       if (j.payment) {

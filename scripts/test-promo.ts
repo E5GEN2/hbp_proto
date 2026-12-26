@@ -1,6 +1,6 @@
 // Standalone unit test for the promo plan rules (lib/promo.ts, np-coins.ts,
 // lib/expiry.ts trial labels). Run: npx tsx scripts/test-promo.ts
-import { promoBannerVisible, promoCheckoutPath, promoGuestHref, renderPromoRailHtml, PROMO_DISMISS_KEY, promoInputError, PROMO_FORCED_FIELDS, promoOrderCountsAsUsed, promoUsedWhere, promoQtyOk, promoHeadlineText, PROMO_HEADLINE_MAX } from '../src/lib/promo';
+import { promoBannerVisible, promoCheckoutPath, promoGuestHref, renderPromoRailHtml, orderCountsAsBought, promoOtherPlanWhere, promoInputError, PROMO_FORCED_FIELDS, promoOrderCountsAsUsed, promoUsedWhere, promoQtyOk, promoHeadlineText, PROMO_HEADLINE_MAX } from '../src/lib/promo';
 import { CRYPTO_MIN_USD, NP_COINS, PROMO_COINS, PROMO_CRYPTO_FLOOR_USD, promoCoins, cryptoAmountAllowed, cryptoMinCopy } from '../src/lib/np-coins';
 import { expiryInfo, needsRenewal, canRenewNow, trialExpiryLabel } from '../src/lib/expiry';
 
@@ -103,13 +103,23 @@ eq('a trial label never says Expiring / Due / Renew', ['ACTIVE', 'EXPIRED'].flat
   eq('rail: the price sits outside the truncating text', /<\/span><\/span><b class="promo-rail__price">— \$1<\/b>/.test(html), true);
   eq('rail: landing variant sits in the Plans section', html.includes('promo-rail promo-rail--plans'), true);
   eq('rail: price shown', html.includes('— $1'), true);
-  eq('rail: carries the plan id for the dismiss key', html.includes('data-promo-rail="PLAN-VERI-TRIAL-1H"'), true);
+  eq('rail: carries the plan id', html.includes('data-promo-rail="PLAN-VERI-TRIAL-1H"'), true);
   eq('rail: links to sign-in with the trial checkout', html.includes('href="/login?return=%2Fcheckout%3Fplan%3DPLAN-VERI-TRIAL-1H"'), true);
-  eq('rail: dismiss key in the pre-paint script', html.includes(JSON.stringify(PROMO_DISMISS_KEY)), true);
+  eq('rail: no close button, no script, no stored dismissal (owner decision 2026-12-26)', [/<button/.test(html), /<script/.test(html), /localStorage|dismiss|promo-rail__close/i.test(html)], [false, false, false]);
+  eq('rail: ends with the action', html.endsWith('<span class="arr">→</span></a></div>'), true);
   eq('rail: no "one per account" text on the banner', /one per account/i.test(html), false);
   const evil = renderPromoRailHtml({ planId: 'X"</script><script>alert(1)', text: 't', price: '$1', termLabel: '1 hour' });
-  eq('rail: a hostile plan id cannot close the script tag', (evil.match(/<\/script>/g) ?? []).length, 1);
+  eq('rail: a hostile plan id cannot add a script tag', /<script|<\/script/.test(evil), false);
   eq('rail: a hostile plan id cannot break out of the attribute', evil.includes('data-promo-rail="X&quot;'), true);
+}
+
+// The banner leaves a client who bought any other plan.
+{
+  const at = new Date('2026-12-01T00:00:00Z');
+  eq('bought: paid states', ['PROVISIONING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'PENDING_RENEWAL'].map(status => orderCountsAsBought({ status, activatedAt: null })), [true, true, true, true, true]);
+  eq('bought: not paid yet, or cancelled before payment', ['NEW', 'AWAITING', 'CANCELLED'].map(status => orderCountsAsBought({ status, activatedAt: null })), [false, false, false]);
+  eq('bought: cancelled or refunded after it was active still counts', orderCountsAsBought({ status: 'CANCELLED', activatedAt: at }), true);
+  eq('bought: where-shape — this client, every plan but the trial, paid', promoOtherPlanWhere('USR-1', 'PLAN-T'), { clientId: 'USR-1', planId: { not: 'PLAN-T' }, OR: [{ activatedAt: { not: null } }, { status: { in: ['PROVISIONING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'PENDING_RENEWAL'] } }] });
 }
 
 console.log(`\npromo: ${pass} passed, ${fail} failed`);

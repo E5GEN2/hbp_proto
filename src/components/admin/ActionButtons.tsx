@@ -245,8 +245,10 @@ export function ReturnToPoolButton({ proxyId }: { proxyId: string }) {
 // A released proxy whose password and rotation link are not changed yet at
 // the provider. Retry = run the provider reset now. Confirm = the admin did
 // it by hand and saved the new values on the proxy.
-export function UpstreamResetButtons({ proxyId, canRetry, options, step, toPool }: {
+export function UpstreamResetButtons({ proxyId, canRetry, options, step, toPool, answering = false }: {
   proxyId: string; canRetry: boolean;
+  // The provider steps are done; the proxy waits for its first test answer.
+  answering?: boolean;
   // What the admin may do by hand — see manualOptions in lib/upstream/reset-rules.
   options: { close: boolean; handover: boolean; override: boolean };
   step: number;
@@ -264,11 +266,12 @@ export function UpstreamResetButtons({ proxyId, canRetry, options, step, toPool 
           try {
             const r = await A.retryUpstreamResetAction(proxyId);
             if (r.state === 'done') toast('Credential reset finished', proxyId, 'success');
+            else if (r.state === 'waiting') toast('The proxy does not answer yet', r.message ?? 'The system keeps testing it.', 'warning');
             else if (r.state === 'none') toast('No reset is waiting for this proxy', proxyId, 'info');
             else toast('A reset run is already working on this proxy', 'Try again in a few minutes', 'info');
           } catch (e) { toast('Reset failed', (e as Error).message, 'danger'); }
           router.refresh();
-        })}>{pending ? 'Resetting…' : 'Retry reset now'}</button>
+        })}>{pending ? (answering ? 'Testing…' : 'Resetting…') : answering ? 'Test now' : 'Retry reset now'}</button>
       )}
       {(options.close || options.handover) && <button className="btn" disabled={pending} onClick={() => setOpen('confirm')}>{handover ? 'I changed the password by hand' : 'Confirm manual reset'}</button>}
       {options.override && <button className="btn danger" disabled={pending} onClick={() => setOpen('override')}>Close without the system</button>}

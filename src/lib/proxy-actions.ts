@@ -7,6 +7,9 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from './auth';
 import { prisma } from './prisma';
 import { normalizeIpOrCidr } from './ip';
+import { hitRateLimit } from './rate-limit';
+import { checkProxy } from './proxy-health';
+import { probeSummary, probeClientText } from './probe-rules';
 
 async function getClientUserId() {
   const session = await getServerSession(authOptions);
@@ -102,4 +105,29 @@ export const logCredentialViewAction = guarded(async function logCredentialViewA
     data: { actorId: userId, action: 'PROXY.CREDENTIALS_VIEWED', objectType: 'PROXY', objectId: proxyId, detail: 'Client viewed credentials in portal' },
   });
   return { ok: true };
+});
+
+// ── Connection check: one real request through the client's own proxy ──────
+// Stricter than ensureOwnership: a suspended order has its access withdrawn,
+// so its proxy is not the client's to test either.
+export const checkProxyAction = guarded(async function checkProxyAction(proxyId: string) {
+  const userId = await getClientUserId();
+  const id = String(proxyId);
+  const a = await prisma.assignment.findFirst({
+    where: { proxyId: id, releasedAt: null, order: { clientId: userId, status: { not: 'SUSPENDED' } } },
+    select: { id: true },
+  });
+  if (!a) throw new Error('Forbidden');
+  // Once a minute per proxy, and a ceiling per account: every check is a
+  // real connection through the phone.
+  const wait = hitRateLimit(`probe:proxy:${id}`, 1, 60_000) || hitRateLimit(`probe:user:${userId}`, 10, 10 * 60_000);
+  if (wait) throw new Error(`You can check a proxy once a minute. Try again in ${wait} s.`);
+  const c = await checkProxy(id);
+  if (!c) throw new Error('Forbidden');
+  const r = c.result;
+  await prisma.log.create({ data: { actorId: userId, action: 'PROXY.HEALTH_CHECK', objectType: 'PROXY', objectId: id,
+    detail: `Connection check by the client: ${probeSummary(r)}` } }).catch(() => undefined);
+  revalidatePath(`/proxies/${id}`);
+  // No response time for clients (owner decision 2026-12-26).
+  return { ok: r.ok, ip: r.ok ? r.ip : null, message: r.ok ? null : probeClientText(r.fail) };
 });

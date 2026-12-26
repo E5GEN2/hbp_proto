@@ -27,11 +27,16 @@ type Row = {
   registeredAt: Date;
   resetPending?: boolean;
   resetFailed?: boolean;
+  // After a credential reset: 'waiting' / 'settling' for the first test answer, 'late' = none for 15 minutes.
+  resetAnswer?: 'none' | 'settling' | 'waiting' | 'late';
+  // Fails the background health check.
+  noAnswer?: boolean;
   histReleasedAt?: Date | null;
   histReason?: string | null;
 };
 
 import { RESET_COPY } from '@/lib/upstream/reset-rules';
+import { NO_ANSWER_LABEL } from '@/lib/probe-rules';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 // History rows describe the client's PAST assignment, so the status chip shows
@@ -237,9 +242,14 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                     ? (() => { const r = HIST_REASON[p.histReason ?? 'RELEASED'] ?? { label: cap((p.histReason ?? 'RELEASED').replace(/_/g, ' ')), chip: 'released' }; return <span className={`chip ${r.chip} cell-tip chip-clip`} data-tip={r.label}>{r.label}</span>; })()
                     : <>
                         <span className={`chip ${p.status.toLowerCase()}`}>{cap(p.status)}</span>
-                        {p.resetPending && <span className={`chip ${p.resetFailed ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
+                        {p.resetPending && p.resetAnswer && p.resetAnswer !== 'none'
+                          ? <span className={`chip ${p.resetAnswer === 'late' ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
+                              data-tip={p.resetAnswer === 'late' ? 'New credentials are set, but the proxy does not answer a test request for 15 minutes or more. Open the proxy.' : 'New credentials are set. Waits until the proxy answers a test request, then returns to the pool.'}>
+                              {p.resetAnswer === 'late' ? NO_ANSWER_LABEL : RESET_COPY.answerChip}</span>
+                          : p.resetPending && <span className={`chip ${p.resetFailed ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
                           data-tip={p.resetFailed ? 'The credential reset at the provider failed. Open the proxy.' : 'Waits for the password and rotation link change at the provider.'}>
                           {p.resetFailed ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
+                        {p.noAnswer && <span className="chip faulty cell-tip" style={{ marginTop: 4 }} data-tip="No answer to the background health checks. Status and health are not changed by a check. Open the proxy.">{NO_ANSWER_LABEL}</span>}
                       </>}</td>
                 </tr>
               );

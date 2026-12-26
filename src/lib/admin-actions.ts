@@ -12,6 +12,11 @@ import { prisma } from './prisma';
 import { settleAwaitingPayment } from './settle-payment';
 import { stampPaidBaseline } from './np-reconcile';
 import { runUpstreamReset } from './upstream/reset';
+import { checkProxy, runProxyProbes } from './proxy-health';
+import { probeSummary, probeFailText } from './probe-rules';
+import { hitRateLimit } from './rate-limit';
+import { xgodoRef } from './upstream/reset-rules';
+import * as X from './upstream/xgodo';
 
 async function getAdminActor() {
   const session = await getServerSession(authOptions);
@@ -192,11 +197,48 @@ export const retryUpstreamResetAction = guarded(async function retryUpstreamRese
   // Who started it, and how it ended (no secret values in the text).
   if (r.state !== 'none') {
     await prisma.log.create({ data: { actorId: actor.id, action: 'PROXY.UPSTREAM_RESET_RETRY', objectType: 'PROXY', objectId: id,
-      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
+      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'waiting' ? 'provider steps done; the proxy does not answer a test request yet' : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
   }
   bust();
   if (r.state === 'failed') throw new Error(r.message || 'Reset failed');
-  return { ok: true, state: r.state };
+  return { ok: true, state: r.state, message: r.message ?? null };
+});
+
+// ── Health check: one real request through the proxy ───────────────────────
+// Shows and stores the result; never changes status or health.
+export const checkProxyHealthAction = guarded(async function checkProxyHealthAction(proxyId: string) {
+  const actor = await getAdminActor();
+  const id = String(proxyId);
+  if (hitRateLimit(`probe:admin:${id}`, 1, 5_000)) throw new Error('This proxy was checked a moment ago. Try again in a few seconds.');
+  const c = await checkProxy(id);
+  if (!c) throw new Error('Proxy not found');
+  // What Xgodo last heard from the phone — extra information only; it does
+  // not prove the proxy works and its failure must not fail the check.
+  let phone: string | null = null;
+  const row = await prisma.proxy.findUnique({ where: { id }, select: { username: true, rotationUrl: true, upstreamDeviceId: true } });
+  if (row && xgodoRef(row) && X.xgodoConfigured()) {
+    try {
+      const dev = row.upstreamDeviceId ?? (await X.listConnections()).find(x => x.connectionId === row.username)?.deviceId ?? null;
+      const d = dev ? await X.deviceStatus(dev) : null;
+      phone = !dev ? 'Xgodo: the connection is not on a phone' : !d ? 'Xgodo: phone not found' : `Xgodo: phone ${d.name ? `"${d.name}" ` : ''}${d.online && d.agentConnected ? 'online' : 'offline'}`;
+    } catch { phone = 'Xgodo: phone status not available'; }
+  }
+  const r = c.result;
+  await prisma.log.create({ data: { actorId: actor.id, action: 'PROXY.HEALTH_CHECK', objectType: 'PROXY', objectId: id,
+    detail: `Health check by ${actor.name ?? actor.id}: ${probeSummary(r)}${phone ? ` · ${phone}` : ''}` } }).catch(() => undefined);
+  revalidatePath('/admin', 'layout');
+  return { ok: r.ok, ms: r.ms, ip: r.ok ? r.ip : null, reason: r.ok ? null : probeFailText(r.fail), phone, stored: c.stored };
+});
+
+export const runHealthCheckAllAction = guarded(async function runHealthCheckAllAction() {
+  const actor = await getAdminActor();
+  const wait = hitRateLimit('probe:admin:all', 1, 60_000);
+  if (wait) throw new Error(`A health check of all proxies ran a moment ago. Try again in ${wait} s.`);
+  const r = await runProxyProbes('manual', { limit: 300, budgetMs: 40_000, concurrency: 8 });
+  await prisma.log.create({ data: { actorId: actor.id, action: 'CRON.HEALTH_CHECK', objectType: 'SYSTEM', objectId: null,
+    detail: `Health check of ${r.checked} ${r.checked === 1 ? 'proxy' : 'proxies'} by ${actor.name ?? actor.id}: ${r.ok} answer · ${r.failed.length} no answer${r.failed.length ? ` (${r.failed.slice(0, 20).join(', ')}${r.failed.length > 20 ? '…' : ''})` : ''}${r.left ? ` · ${r.left} not checked (in a credential reset, or out of time)` : ''}` } }).catch(() => undefined);
+  revalidatePath('/admin', 'layout');
+  return r;
 });
 
 export const returnProxyToPoolAction = guarded(async function returnProxyToPoolAction(proxyId: string) {

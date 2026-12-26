@@ -17,7 +17,9 @@ import { DUTY_EXCEPTIONS, dutyDiedWithTerm } from './end-order';
 import { heldPastGrace } from './renewal-charge';
 import { releaseProxyRow } from './upstream/release';
 import { releasedProxyData } from './upstream/reset-rules';
-import { runUpstreamResets } from './upstream/reset';
+import { runUpstreamResets, runResetAnswerChecks, answerWatch } from './upstream/reset';
+import { runProxyProbes, probeAlertLists, markProbeAlerts } from './proxy-health';
+import { formatProbeAlert } from './probe-rules';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, shouldRemindResets, formatResetReminder, type SweepError } from './sweep-guard';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS, UNVERIFIED_PURGE_BATCH, purgeDetail } from './abuse-guard';
 import { maskEmail } from './auth-audit';
@@ -79,6 +81,7 @@ import { TRACK_RETENTION_DAYS, TRACK_PURGE_BATCH } from './track-events';
 const AWAITING_TIMEOUT_MS = 72 * 3_600_000;
 const AUTORENEW_RETRY_MS = 24 * 3_600_000;
 const SWEEP_INTERVAL_MS = 5 * 60_000;
+const RESET_ANSWER_LOOP_MS = 30_000;
 
 export type SweepResult = {
   ranAt: string;
@@ -851,11 +854,29 @@ export async function runSweep(): Promise<SweepResult> {
       // Proxies that wait for a person are a standing state, not an error of
       // this run: own reminder, own pace (sweep-guard.ts). The marker is set
       // only by a delivered message.
-      const waiting = [...r.manual, ...r.noToken];
+      // Resets whose provider steps are done wait for the proxy to answer a
+      // test request; the ones that are late join the same reminder.
+      const a = await runResetAnswerChecks();
+      upstreamResets += a.returned;
+      const waiting = [...r.manual, ...r.noToken, ...a.late];
       if (waiting.length === 0) lastResetReminder = null;
-      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken))) {
+      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken, a.late))) {
         lastResetReminder = { ids: waiting, at: Date.now() };
       }
+    });
+
+    // ── 9. Health check of every proxy ──────────────────────────────────────
+    //   One real request through each proxy (lib/proxy-probe), outside every
+    //   transaction. The result is stored and shown; status and health are
+    //   NOT changed by it (owner decision 2026-12-26). Three failed checks in
+    //   a row → one message to the operators, and one when it answers again.
+    //   The marker is set only by a delivered message.
+    await guard('9 proxy health check', null, async () => {
+      await runProxyProbes('background');
+      const lists = await probeAlertLists();
+      if (lists.down.length || lists.back.length) {
+        if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back))) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
+      } else if (lists.stale.length) await markProbeAlerts([], lists.stale);
     });
 
     return {
@@ -907,4 +928,15 @@ export function startSweepLoop() {
   };
   setTimeout(tick, 15_000);
   setInterval(tick, SWEEP_INTERVAL_MS);
+  // A proxy that waits for its first answer after a credential reset is
+  // tested about every 30 seconds, not once per sweep: the phone is usually
+  // back within a minute. Idle (one flag read) while nothing waits.
+  let answering = false;
+  setInterval(() => {
+    if (answering || !answerWatch.on) return;
+    answering = true;
+    runResetAnswerChecks()
+      .catch(err => console.error('[sweep] answer check failed', err))
+      .finally(() => { answering = false; });
+  }, RESET_ANSWER_LOOP_MS);
 }

@@ -112,12 +112,63 @@ export function resetLeased(p: { upstreamResetClaimedAt: Date | null; upstreamRe
   return !!p.upstreamResetClaimedAt && !p.upstreamResetError && now - p.upstreamResetClaimedAt.getTime() < RESET_LEASE_MS;
 }
 
+// ── After the three provider steps: wait until the proxy answers ───────────
+// The IP change takes the phone off the network (measured 2026-12-26: from
+// 15 seconds to about 6 minutes). A proxy that returns to the pool must first
+// answer one test request sent through it (lib/proxy-probe). This is not a
+// provider step: `upstreamResetStep` stays at RESET_DONE while it waits, and
+// nothing is stored as an error — a phone that is still coming back is normal.
+
+/** No test request counts before this much time after the IP change: a
+ *  session that was open before the change kept answering for about 11
+ *  seconds after it in the live test. */
+export const RESET_SETTLE_MS = 45 * 1000;
+/** No answer for this long = the operators are told (the proxy stays out of
+ *  sale and the checks go on). Owner decision 2026-12-26. */
+export const RESET_ANSWER_LATE_MS = 15 * 60 * 1000;
+/** Pace of the test requests: about every 30 seconds until RESET_ANSWER_LATE_MS,
+ *  then once per sweep. */
+export const RESET_ANSWER_FAST_MS = 25 * 1000;
+export const RESET_ANSWER_SLOW_MS = 4.5 * 60 * 1000;
+
+type AnswerRow = { upstreamResetPending: boolean; upstreamResetStep: number; upstreamResetReturn: boolean; ipRotatedAt: Date | null; upstreamResetSince: Date | null };
+
+/** Every provider step is saved and the reset is still open. */
+export function resetStepsDone(p: { upstreamResetPending: boolean; upstreamResetStep: number }): boolean {
+  return p.upstreamResetPending && p.upstreamResetStep >= RESET_DONE;
+}
+
+/** The moment the wait started: the IP change (the last provider step). */
+export function answerWaitStart(p: { ipRotatedAt: Date | null; upstreamResetSince: Date | null }): number {
+  return (p.ipRotatedAt ?? p.upstreamResetSince ?? new Date(0)).getTime();
+}
+
+/** none = not waiting for an answer · settling = too early for a test ·
+ *  waiting = being tested · late = no answer for RESET_ANSWER_LATE_MS. */
+export function answerWait(p: AnswerRow, now: number): 'none' | 'settling' | 'waiting' | 'late' {
+  if (!resetStepsDone(p)) return 'none';
+  const age = now - answerWaitStart(p);
+  return age < RESET_SETTLE_MS ? 'settling' : age < RESET_ANSWER_LATE_MS ? 'waiting' : 'late';
+}
+
+/** Is a test request due now? `probeAt` = the last test of this proxy, of any
+ *  kind; one from before the wait does not count. */
+export function answerCheckDue(p: AnswerRow & { probeAt: Date | null }, now: number): boolean {
+  const state = answerWait(p, now);
+  if (state === 'none' || state === 'settling') return false;
+  const from = answerWaitStart(p) + RESET_SETTLE_MS;
+  if (!p.probeAt || p.probeAt.getTime() < from) return true;
+  return now - p.probeAt.getTime() >= (state === 'waiting' ? RESET_ANSWER_FAST_MS : RESET_ANSWER_SLOW_MS);
+}
+
 /** The resets the sweep may attempt now, as a database filter — the limit of
  *  one run must count only rows that are really attempted, else rows that
  *  wait for an admin or for the hourly retry would block all newer ones. */
 export function resetQueueWhere(now: number) {
   return {
-    upstreamResetPending: true, upstreamResetManual: false,
+    // Rows whose provider steps are all saved only wait for a test answer:
+    // they are not provider work (runResetAnswerChecks handles them).
+    upstreamResetPending: true, upstreamResetManual: false, upstreamResetStep: { lt: RESET_DONE },
     OR: [
       { upstreamResetClaimedAt: null },
       { upstreamResetAttempts: { lt: RESET_FAST_ATTEMPTS }, upstreamResetClaimedAt: { lte: new Date(now - RESET_FAST_MS) } },
@@ -183,6 +234,8 @@ export const RESET_COPY = {
   notLinked: 'Not an Xgodo proxy (login or rotation link has another shape). Change the password and the rotation link at the provider by hand, save them here, then confirm the manual reset.',
   noToken: 'XGODO_API_TOKEN is not set on the server, so the system cannot work on this reset. It waits.',
   refuseReturn: 'The credential reset of this proxy is not finished. Wait for it, retry it, or confirm a manual reset.',
+  noAnswer: 'The password, the rotation link and the IP are changed, but the proxy does not answer a test request sent through it. The system keeps testing and returns the proxy to the pool by itself when it answers. Check the phone if this lasts.',
+  answerChip: 'Waits for answer',
   pendingChip: 'Reset queued',
   failedChip: 'Reset failed',
 } as const;

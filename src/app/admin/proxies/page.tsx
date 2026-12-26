@@ -1,4 +1,7 @@
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
+import { RunHealthCheckButton } from '@/components/admin/HealthCheckButtons';
+import { noAnswer, NO_ANSWER_LABEL, PROBE_ALERT_FAILS } from '@/lib/probe-rules';
+import { answerWait, RESET_DONE, RESET_ANSWER_LATE_MS } from '@/lib/upstream/reset-rules';
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
 import { notFound, redirect } from 'next/navigation';
@@ -9,6 +12,8 @@ import { Pagination } from '@/components/admin/Pagination';
 import { ProxiesBulkTable } from '@/components/admin/ProxiesBulkTable';
 import { PROXY_PAGE_SIZES, proxyPageSize } from '@/lib/proxy-bulk';
 
+
+const NO_ANSWER_WHERE = { upstreamResetPending: false, probeFails: { gte: PROBE_ALERT_FAILS } };
 
 export default async function AdminProxiesPage(props: { searchParams: Promise<Record<string, string | undefined>> }) {
   const searchParams = await props.searchParams;
@@ -60,6 +65,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     },
   };
 
+  const nowMs = Date.now();
   const viewWhere = (() => {
     if (historyMode) return {};
     if (searchParams.status) return { status: searchParams.status.toUpperCase() as any };
@@ -67,6 +73,8 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     if (searchParams.health === 'maintenance') return { status: 'MAINTENANCE' as const };
     // Released proxies that wait for the credential reset at the provider.
     if (searchParams.health === 'reset') return { upstreamResetPending: true };
+    // No answer to PROBE_ALERT_FAILS background health checks in a row.
+    if (searchParams.health === 'noanswer') return NO_ANSWER_WHERE;
     return {};
   })();
 
@@ -76,14 +84,15 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     ? { AND: [baseWhere, historyScope] }
     : { AND: [baseWhere, viewWhere, activeScope] };
 
-  const [proxies, total, total_all, faulty, maint, resetQueue, resetStuck, available, assigned, historyCount, catalogItems] = await Promise.all([
+  const [proxies, total, total_all, faulty, maint, noAnswerCount, resetQueue, resetStuck, available, assigned, historyCount, catalogItems] = await Promise.all([
     prisma.proxy.findMany({ where, orderBy: { id: 'asc' }, skip: (page - 1) * PER_PAGE, take: PER_PAGE }),
     prisma.proxy.count({ where }),
     prisma.proxy.count({ where: { AND: [baseWhere, activeScope] } }),
     prisma.proxy.count({ where: { AND: [baseWhere, { status: 'FAULTY' }, activeScope] } }),
     prisma.proxy.count({ where: { AND: [baseWhere, { status: 'MAINTENANCE' }, activeScope] } }),
+    prisma.proxy.count({ where: { AND: [baseWhere, NO_ANSWER_WHERE, activeScope] } }),
     clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { upstreamResetPending: true }] } }),
-    clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { upstreamResetPending: true, upstreamResetError: { not: null } }] } }),
+    clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { upstreamResetPending: true, OR: [{ upstreamResetError: { not: null } }, { upstreamResetStep: { gte: RESET_DONE }, ipRotatedAt: { lte: new Date(Date.now() - RESET_ANSWER_LATE_MS) } }] }] } }),
     clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { status: 'AVAILABLE' }] } }),
     clientId ? Promise.resolve(0) : prisma.proxy.count({ where: { AND: [baseWhere, { status: 'ASSIGNED' }] } }),
     clientId ? prisma.proxy.count({ where: { AND: [baseWhere, historyScope] } }) : Promise.resolve(0),
@@ -149,7 +158,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
             { kind: 'select', name: 'region', label: 'Region: all', size: 'md', options: regions.map(r => ({ value: r, label: r })) },
             { kind: 'select', name: 'pool', label: 'Pool: all', size: 'lg', options: pools.map(p => ({ value: p, label: p })) },
           ]}
-          action={<Link href="/admin/proxies/new" className="btn primary">+ Register proxy</Link>}
+          action={<>{!clientId && <RunHealthCheckButton />}<Link href="/admin/proxies/new" className="btn primary">+ Register proxy</Link></>}
         />
 
         <div className="panel">
@@ -161,6 +170,9 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
             {!clientId && tabLink({ status: 'assigned' }, 'Assigned', assigned, searchParams.status === 'assigned')}
             {!clientId && tabLink({ status: 'available' }, 'Available', available, searchParams.status === 'available')}
             {tabLink({ health: 'maintenance' }, 'Maintenance', maint, searchParams.health === 'maintenance')}
+            {/* Proxies that fail the background health check. Shown only when
+                there is something in it. */}
+            {(noAnswerCount > 0 || searchParams.health === 'noanswer') && tabLink({ health: 'noanswer' }, `⚠ ${NO_ANSWER_LABEL}`, noAnswerCount, searchParams.health === 'noanswer', true)}
             {/* Out of sale until the password and rotation link are changed at the
                 provider. Shown only when there is something in it; emphasised
                 when a reset failed. */}
@@ -178,6 +190,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
               modem: p.modem, trafficUsedMB: p.trafficUsedMB, uptime: p.uptime, status: p.status,
               registeredAt: p.registeredAt,
               resetPending: p.upstreamResetPending, resetFailed: p.upstreamResetPending && !!p.upstreamResetError,
+              resetAnswer: answerWait(p, nowMs), noAnswer: !p.upstreamResetPending && noAnswer(p),
               histReleasedAt: hist?.releasedAt ?? null,
               histReason: hist ? (hist.reason ?? 'RELEASED') : null,
             };

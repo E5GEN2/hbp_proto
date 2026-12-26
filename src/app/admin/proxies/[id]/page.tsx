@@ -5,7 +5,9 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
-import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY } from '@/lib/upstream/reset-rules';
+import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY, answerWait } from '@/lib/upstream/reset-rules';
+import { noAnswer, NO_ANSWER_LABEL, probeFailText, asProbeFail, PROBE_ALERT_FAILS } from '@/lib/probe-rules';
+import { HealthCheckButton } from '@/components/admin/HealthCheckButtons';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
@@ -42,8 +44,14 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   const resetNext = nextResetStep(proxy.upstreamResetStep);
   const resetCanRun = resetLinked && xgodoConfigured();
   const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep, hasLink: !!xgodoLinkId(proxy.rotationUrl) });
+  // The provider steps are done; the proxy must answer a test request before it is sold.
+  const answer = answerWait(proxy, Date.now());
   // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.
-  const resetBad = reset === 'failed' || (reset === 'pending' && !resetCanRun);
+  const resetBad = answer === 'late' || (answer === 'none' && (reset === 'failed' || (reset === 'pending' && !resetCanRun)));
+  // The last test request through the proxy, whoever started it.
+  const lastCheck = proxy.probeAt && proxy.probeOk !== null
+    ? (proxy.probeOk ? `Answered in ${proxy.probeMs} ms · exit IP ${proxy.probeIp ?? '—'}` : `No answer — ${probeFailText(asProbeFail(proxy.probeError) ?? 'timeout')}`)
+    : null;
 
   return (
     <>
@@ -59,11 +67,13 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
             <div className="detail-chips">
               <span className={`chip ${proxy.status.toLowerCase()}`}>{cap(proxy.status)}</span>
               <span className={`chip ${healthChip}`}>{cap(proxy.health)}</span>
-              {reset !== 'none' && <span className={`chip ${resetBad ? 'faulty' : 'muted'}`}>{reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
+              {reset !== 'none' && <span className={`chip ${resetBad ? 'faulty' : 'muted'}`}>{answer === 'late' ? NO_ANSWER_LABEL : answer !== 'none' ? RESET_COPY.answerChip : reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
+              {reset === 'none' && noAnswer(proxy) && <span className="chip faulty cell-tip" data-tip={`No answer to ${PROBE_ALERT_FAILS} or more background health checks in a row. Status and health are not changed by a check.`}>{NO_ANSWER_LABEL}</span>}
             </div>
           </div>
           <div className="detail-header-actions">
             <AddNoteToolbar objectType="PROXY" objectId={proxy.id} label="Add note" />
+            <HealthCheckButton proxyId={proxy.id} />
             <EditProxyButton proxyId={proxy.id} initial={{ password: proxy.password, rotationUrl: proxy.rotationUrl }} />
             {(proxy.status === 'AVAILABLE' || proxy.status === 'ASSIGNED' || proxy.status === 'MAINTENANCE') && (
               <MaintenanceButton proxyId={proxy.id} inMaintenance={proxy.status === 'MAINTENANCE'} />
@@ -82,12 +92,20 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
           <div className={`exc-banner${resetBad ? ' danger' : ''}`} style={{ marginTop: 16 }}>
             <div className="exc-banner-body">
               <div className="exc-banner-title">
-                {reset === 'failed' ? 'Credential reset failed — this proxy is not for sale'
+                {answer === 'late' ? 'New credentials are set, but the proxy does not answer — this proxy is not for sale'
+                  : answer !== 'none' ? 'New credentials are set — waiting for the proxy to answer'
+                  : reset === 'failed' ? 'Credential reset failed — this proxy is not for sale'
                   : resetBad ? 'Credential reset cannot run — this proxy is not for sale'
                   : 'Credential reset is waiting — this proxy is not for sale yet'}
               </div>
               <div className="exc-banner-desc">
                 {/* What is true NOW comes first; a stored error is the result of the last run. */}
+                {answer !== 'none' ? <>
+                  {answer === 'late' ? RESET_COPY.noAnswer : 'The password, the rotation link and the IP of the phone are changed. After an IP change the phone is off the network for a while. The system sends a test request through the proxy about every 30 seconds and returns the proxy to the pool by itself when it answers.'}
+                  {' '}{answer === 'settling' ? 'The first test goes out 45 seconds after the IP change. ' : lastCheck && proxy.probeAt ? <>Last test: {lastCheck} ({fmtAdminStamp(proxy.probeAt)}). </> : null}
+                  {proxy.ipRotatedAt && <>IP changed {fmtAdminStamp(proxy.ipRotatedAt)}. </>}
+                  {proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY' ? 'Closed without the system, it stays released.' : `It keeps its status (${cap(proxy.status)}).`}
+                </> : <>
                 {!resetLinked ? (proxy.upstreamResetStep > 0 ? 'The login or rotation link of this proxy no longer has the Xgodo shape, so the system cannot finish the reset it started. Restore them with Edit and press Retry, or close the reset without the system.' : RESET_COPY.notLinked)
                   : !resetCanRun ? RESET_COPY.noToken
                   : proxy.upstreamResetError
@@ -102,20 +120,21 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                   : !proxy.upstreamResetReturn ? 'After the reset it stays released until you return it to the pool.'
                   : resetOptions.close ? 'After you confirm the manual reset it returns to the pool.'
                   : 'When the system finishes the reset, the proxy returns to the pool by itself; closed without the system, it stays released.'}
+                </>}
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                <UpstreamResetButtons proxyId={proxy.id} canRetry={resetCanRun} options={resetOptions} step={proxy.upstreamResetStep}
+                <UpstreamResetButtons proxyId={proxy.id} canRetry={resetCanRun || answer !== 'none'} answering={answer !== 'none'} options={resetOptions} step={proxy.upstreamResetStep}
                   toPool={proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY'} />
               </div>
             </div>
           </div>
         )}
 
-        {/* KPI strip — Uptime 30d · Data 30D · Avg latency */}
+        {/* KPI strip — Uptime 30d · Data 30D · Last check (measured: the last test request through the proxy) */}
         <div className="kpi-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)', marginTop: 16 }}>
           <div className="mini-stat"><div className="mini-stat-label">Uptime 30d</div><div className="mini-stat-value" style={{ color: proxy.uptime >= 95 ? 'var(--success)' : 'var(--warning)' }}>{proxy.uptime}%</div></div>
           <div className="mini-stat"><div className="mini-stat-label">Data 30D</div><div className="mini-stat-value">{dataGb} GB</div></div>
-          <div className="mini-stat"><div className="mini-stat-label">Avg latency</div><div className="mini-stat-value">{proxy.latency ? `${proxy.latency}ms` : '—'}</div></div>
+          <div className="mini-stat"><div className="mini-stat-label">Last check</div><div className="mini-stat-value" style={{ color: proxy.probeOk === true ? 'var(--success)' : proxy.probeOk === false ? 'var(--danger)' : undefined }}>{proxy.probeOk === true ? `${proxy.probeMs} ms` : proxy.probeOk === false ? 'No answer' : '—'}</div></div>
         </div>
 
         <div className="grid-detail" style={{ marginTop: 16 }}>
@@ -133,6 +152,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                 <div className="kv-row"><span className="kv-key">Password</span><span className="kv-val mono">{proxy.password}</span></div>
                 <div className="kv-row"><span className="kv-key">Rotation URL</span><span className="kv-val mono">{proxy.rotationUrl ?? <span className="muted">—</span>}</span></div>
                 <div className="kv-row"><span className="kv-key">Protocols</span><span className="kv-val">HTTPS, SOCKS5</span></div>
+                <div className="kv-row"><span className="kv-key">Last check</span><span className="kv-val wrap">{lastCheck && proxy.probeAt ? <>{lastCheck} · {fmtAdminStamp(proxy.probeAt)}{!proxy.probeOk && proxy.probeFails > 0 ? ` · ${proxy.probeFails} background ${proxy.probeFails === 1 ? 'check' : 'checks'} failed in a row` : ''}{!proxy.probeOk && proxy.probeOkAt ? ` · last answer ${fmtAdminStamp(proxy.probeOkAt)}` : ''}</> : <span className="muted">Not checked yet</span>}</span></div>
                 <div className="kv-row"><span className="kv-key">Curl</span><span className="kv-val wrap">{curlExample}</span></div>
               </div>
             </div>

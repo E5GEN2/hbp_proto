@@ -6,17 +6,21 @@ import { prisma } from '../prisma';
 import {
   xgodoRef, xgodoRotateUrl, nextResetStep, resetDoneData, resetDue, resetLeased, resetQueueWhere,
   RESET_COPY, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS, RESET_DONE, RESET_FAST_ATTEMPTS, xgodoLinkId,
+  resetStepsDone, answerWait, answerCheckDue,
 } from './reset-rules';
+import { probeProxy } from '../proxy-probe';
+import { probeColumns, probeFailText, mapPool } from '../probe-rules';
 import * as X from './xgodo';
 
-/** state: done = reset finished · failed = this attempt failed · none = no
+/** state: done = reset finished · waiting = the provider steps are done, the
+ *  proxy has not answered a test request yet · failed = this attempt failed · none = no
  *  reset is waiting · running = another run owns the proxy · skipped = not due.
  *  final = the system stops retrying (an admin must act).
  *  outage = the provider did not answer / 5xx / 429 / bad token: the next
  *  proxies of the same batch would fail the same way. */
 export type ResetOutcome = {
   proxyId: string; ok: boolean; done: boolean;
-  state: 'done' | 'failed' | 'none' | 'running' | 'skipped';
+  state: 'done' | 'failed' | 'none' | 'running' | 'skipped' | 'waiting';
   message?: string; final?: boolean; outage?: boolean;
 };
 
@@ -78,8 +82,8 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
 
     attempts = p.upstreamResetAttempts + 1;
     const ref = xgodoRef(p);
-    // Every provider step is already saved (a run died on the closing
-    // write): nothing to ask the provider, only close.
+    // Every provider step is already saved: nothing to ask the provider.
+    // What is left is the test request and the closing write (finishReset).
     const allDone = nextResetStep(p.upstreamResetStep) === null;
     if (!ref && !allDone) return await fail(RESET_COPY.notLinked, true);
     if (!X.xgodoConfigured() && !allDone) return await fail(RESET_COPY.noToken, false, true);
@@ -162,26 +166,14 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
       }
     }
 
-    // Done. Back to the pool only when the release asked for it AND nobody
-    // moved the proxy meanwhile (an admin may have marked it faulty).
-    const done = new Date();
-    const fresh = await prisma.proxy.findUnique({ where: { id: proxyId }, select: { status: true, health: true, upstreamResetReturn: true } });
-    const toPool = !!fresh && fresh.upstreamResetReturn && fresh.status === 'RELEASED' && fresh.health === 'HEALTHY';
-    let closed = await prisma.proxy.updateMany({
-      where: { ...mine, ...(toPool ? { status: 'RELEASED', health: 'HEALTHY' } : {}) },
-      data: resetDoneData(done, toPool),
-    });
-    let returned = toPool && closed.count === 1;
-    if (closed.count === 0 && toPool) {
-      // The proxy moved between the read and the write: close without the move.
-      closed = await prisma.proxy.updateMany({ where: mine, data: resetDoneData(done, false) });
-      returned = false;
-    }
-    if (closed.count === 0) return out('running');
-    // The reset IS done; a lost log line must not turn it into a failure.
-    await prisma.log.create({ data: { actorId: null, action: 'PROXY.UPSTREAM_RESET', objectType: 'PROXY', objectId: proxyId,
-      detail: `Credential reset finished at Xgodo · new password · new rotation link · IP changed (open sessions cut)${returned ? ' · returned to pool' : ' · stays released'}` } }).catch(() => undefined);
-    return out('done');
+    // The provider steps are saved. This run lets go of the proxy here: what
+    // is left is the closing write and, for a proxy that returns to the pool,
+    // the wait for a test answer — neither needs the lease (finishReset).
+    const freed = await prisma.proxy.updateMany({ where: mine, data: { upstreamResetClaimedAt: null } });
+    if (freed.count === 0) return out('running');
+    claimed = false;
+    const fin = await finishReset(proxyId);
+    return out(fin.state, { message: fin.message });
   } catch (e) {
     if (e instanceof LostClaim) return out('running');
     try {
@@ -193,6 +185,84 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
       return await fail(`Reset failed: ${(e as Error)?.message || 'unknown error'}`, false);
     } catch { return out('failed', { message: 'Reset failed' }); }
   }
+}
+
+const FINISH_FIELDS = {
+  id: true, ip: true, port: true, username: true, password: true, status: true, health: true,
+  upstreamResetPending: true, upstreamResetReturn: true, upstreamResetStep: true, upstreamResetClaimedAt: true,
+  upstreamResetError: true, upstreamResetSince: true, ipRotatedAt: true, probeAt: true,
+} as const;
+
+/** Closes a reset whose provider steps are all saved. A proxy that returns
+ *  to the pool is closed only after it answered a test request sent through
+ *  it, and no test counts before RESET_SETTLE_MS after the IP change. Until
+ *  then the reset stays open ('waiting') and the proxy stays out of sale.
+ *  Holds no lease: every write is one compare-and-set on what was read. */
+export async function finishReset(proxyId: string): Promise<{ state: 'done' | 'waiting' | 'running' | 'none'; message?: string }> {
+  const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: FINISH_FIELDS });
+  if (!p || !resetStepsDone(p)) return { state: 'none' };
+  const now = Date.now();
+  if (resetLeased(p, now)) return { state: 'running' };
+  const same = { id: proxyId, upstreamResetPending: true, upstreamResetStep: p.upstreamResetStep, upstreamResetClaimedAt: p.upstreamResetClaimedAt };
+  const log = (detail: string) => prisma.log.create({ data: { actorId: null, action: 'PROXY.UPSTREAM_RESET', objectType: 'PROXY', objectId: proxyId, detail } }).catch(() => undefined);
+  const did = 'Credential reset finished at Xgodo · new password · new rotation link · IP changed (open sessions cut)';
+
+  // Back to the pool only when the release asked for it AND nobody moved the
+  // proxy meanwhile (an admin may have marked it faulty).
+  const toPool = p.upstreamResetReturn && p.status === 'RELEASED' && p.health === 'HEALTHY';
+  if (!toPool) {
+    const closed = await prisma.proxy.updateMany({ where: same, data: resetDoneData(new Date(), false) });
+    if (closed.count === 0) return { state: 'running' };
+    await log(`${did} · stays ${p.status === 'RELEASED' ? 'released' : p.status.toLowerCase()}`);
+    return { state: 'done' };
+  }
+
+  if (answerWait(p, now) === 'settling') {
+    return { state: 'waiting', message: 'The IP of the phone was changed a moment ago. The first test request goes out 45 seconds after it.' };
+  }
+  const r = await probeProxy(p);
+  const at = new Date();
+  // The result is about the credentials it was sent with: an Edit meanwhile
+  // makes it worthless, and the proxy may have been moved meanwhile.
+  const tested = { ...same, password: p.password, username: p.username, ip: p.ip, port: p.port };
+  if (r.ok) {
+    const closed = await prisma.proxy.updateMany({
+      where: { ...tested, status: 'RELEASED', health: 'HEALTHY', upstreamResetReturn: true },
+      data: { ...resetDoneData(at, true), ...probeColumns(r, at, 0, 'manual'), probeAlertedAt: null },
+    });
+    if (closed.count === 0) return { state: 'running' };
+    await log(`${did} · the proxy answers a test request (exit IP ${r.ip}) · returned to pool`);
+    return { state: 'done' };
+  }
+  // Not an error of the reset, and no run of failed checks either: the
+  // background checks do not look at a proxy with an open reset.
+  await prisma.proxy.updateMany({ where: tested, data: { probeAt: at, probeOk: false, probeMs: r.ms, probeError: r.fail } });
+  return { state: 'waiting', message: `The password, the rotation link and the IP are changed, but the proxy does not answer a test request yet: ${probeFailText(r.fail)}. The system keeps testing and returns it to the pool when it answers.` };
+}
+
+/** While true, the 30-second loop (sweep.ts) looks for resets that wait for
+ *  an answer. Starts true so a restart looks once. */
+export const answerWatch = { on: true };
+
+/** Test request for every reset that waits for an answer and is due.
+ *  `late` = the ones without an answer for RESET_ANSWER_LATE_MS: the
+ *  operators are reminded, the tests go on. */
+export async function runResetAnswerChecks(): Promise<{ returned: number; waiting: string[]; late: string[] }> {
+  const where = { upstreamResetPending: true, upstreamResetStep: { gte: RESET_DONE } };
+  const sel = { id: true, upstreamResetPending: true, upstreamResetStep: true, upstreamResetReturn: true, ipRotatedAt: true, upstreamResetSince: true, probeAt: true } as const;
+  const rows = await prisma.proxy.findMany({ where, select: sel, orderBy: { upstreamResetSince: 'asc' }, take: 200 });
+  const now = Date.now();
+  // A row that does not return to the pool has nothing to wait for (a run
+  // died before its closing write): close it. The rest when a test is due.
+  const due = rows.filter(r => !r.upstreamResetReturn || answerCheckDue(r, now));
+  const res = await mapPool(due, 4, r => finishReset(r.id));
+  const returned = res.filter(o => o?.state === 'done').length;
+  const left = due.length ? await prisma.proxy.findMany({ where, select: sel, orderBy: { upstreamResetSince: 'asc' }, take: 200 }) : rows;
+  const t = Date.now();
+  const late = left.filter(r => answerWait(r, t) === 'late').map(r => r.id);
+  const waiting = left.filter(r => answerWait(r, t) !== 'late').map(r => r.id);
+  answerWatch.on = waiting.length > 0;
+  return { returned, waiting, late };
 }
 
 export type ResetBatch = {
@@ -235,6 +305,7 @@ export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
         if (Date.now() - started > RESET_BATCH_BUDGET_MS) { blocked = `Time budget of the reset step used up; ${rows.length - i} more wait for the next run.`; break; }
         const o = await runUpstreamReset(r.id, { connections });
         if (o.state === 'done') done++;
+        else if (o.state === 'waiting') answerWatch.on = true;
         else if (o.state === 'failed') {
           failed.push(o);
           // The provider is down or refuses the token: the next rows would
@@ -246,9 +317,9 @@ export async function runUpstreamResets(limit = 25): Promise<ResetBatch> {
   }
   if (!X.xgodoConfigured()) {
     // Every Xgodo proxy that waits only for the token — due or not.
-    const all = await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: false }, select: sel, orderBy: { upstreamResetSince: 'asc' } });
+    const all = await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: false, upstreamResetStep: { lt: RESET_DONE } }, select: sel, orderBy: { upstreamResetSince: 'asc' } });
     noToken = all.filter(r => xgodoRef(r)).map(r => r.id);
   }
-  const manual = (await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: true }, select: { id: true }, orderBy: { upstreamResetSince: 'asc' } })).map(r => r.id);
+  const manual = (await prisma.proxy.findMany({ where: { upstreamResetPending: true, upstreamResetManual: true, upstreamResetStep: { lt: RESET_DONE } }, select: { id: true }, orderBy: { upstreamResetSince: 'asc' } })).map(r => r.id);
   return { done, failed, manual, blocked, noToken };
 }

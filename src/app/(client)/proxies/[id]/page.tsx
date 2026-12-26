@@ -10,6 +10,8 @@ import { CredentialsBlock } from '@/components/client/CredentialsBlock';
 import { WhitelistPanel } from '@/components/client/WhitelistPanel';
 import { RotationUrlPanel } from '@/components/client/RotationUrlPanel';
 import { ProxyLabelEdit } from '@/components/client/ProxyLabelEdit';
+import { ConnectionCheck } from '@/components/client/ConnectionCheck';
+import { asProbeFail, probeClientText } from '@/lib/probe-rules';
 import { fmtAdminStamp } from '@/lib/date';
 import { expiryInfo, trialExpiryLabel } from '@/lib/expiry';
 
@@ -88,6 +90,13 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
                   </div>
                 </div>
               </div>
+              {/* The last test request through this proxy, whoever started it
+                  (the client here, or the system's background run). No
+                  response time for clients (owner decision 2026-12-26). */}
+              <ConnectionCheck proxyId={proxy.id} last={proxy.probeAt && proxy.probeOk !== null ? {
+                ok: proxy.probeOk, ip: proxy.probeOk ? proxy.probeIp : null, checkedAt: fmtAdminStamp(proxy.probeAt),
+                note: proxy.probeOk ? null : probeClientText(asProbeFail(proxy.probeError) ?? 'timeout'),
+              } : null} />
             </div>
           </div>
         </div>

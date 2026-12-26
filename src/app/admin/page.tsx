@@ -5,6 +5,7 @@ import { AdminTopbar } from '@/components/admin/Topbar';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
 import { underProvisionedCount } from '@/lib/provisioning';
+import { PROBE_ALERT_FAILS, NO_ANSWER_LABEL } from '@/lib/probe-rules';
 import { bucketQueueWhere, liveWindowWhere } from '@/lib/order-signals';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
@@ -57,6 +58,8 @@ export default async function AdminDashboardPage() {
       // destination this widget links to (counter == page count).
       prisma.proxy.count({ where: { status: 'FAULTY' } }),
       prisma.proxy.count({ where: { status: 'MAINTENANCE' } }),
+      // Same filter as /admin/proxies?health=noanswer (counter == page count).
+      prisma.proxy.count({ where: { upstreamResetPending: false, probeFails: { gte: PROBE_ALERT_FAILS } } }),
     ]),
   ]);
 
@@ -74,7 +77,7 @@ export default async function AdminDashboardPage() {
   const expN = (b: 'H24' | 'D3' | 'D7') => (b === 'H24' ? expiring24h : b === 'D3' ? exp3d : exp7d);
   const excN = (e: string) => excBuckets.find(x => x.exception === e)?._count._all ?? 0;
 
-  const [faulty, maintenance] = healthBuckets;
+  const [faulty, maintenance, noAnswerCount] = healthBuckets;
 
   // capacity computation
   async function capacityFor(planId: string) {
@@ -298,6 +301,11 @@ export default async function AdminDashboardPage() {
                 <span className="issue-dot" style={{ background: 'var(--warning)' }} />
                 <span className="issue-label">Maintenance</span>
                 <span className="issue-count">{maintenance}</span>
+              </Link>
+              <Link className="issue-row" href="/admin/proxies?health=noanswer">
+                <span className="issue-dot" style={{ background: 'var(--danger)' }} />
+                <span className="issue-label">{NO_ANSWER_LABEL} (health check)</span>
+                <span className="issue-count">{noAnswerCount}</span>
               </Link>
             </div>
           </div>

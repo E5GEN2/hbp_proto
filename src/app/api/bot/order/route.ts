@@ -5,6 +5,9 @@ import { botAuthorized, botClient } from '@/lib/bot-api';
 import { placeOrderForUser } from '@/lib/checkout-place';
 import { clientCancelNewOrder } from '@/lib/transitions';
 import { transferDetected } from '@/lib/crypto-window';
+import { npCoin } from '@/lib/nowpayments';
+import { cryptoAmountAllowed, cryptoMinCopy } from '@/lib/np-coins';
+import { isPromoPlan } from '@/lib/promo';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +33,15 @@ export async function POST(req: Request) {
 
   const user = await botClient({ telegramId: b.telegramId, name: b.name, username: b.username, src: b.src });
   if (user.status !== 'ACTIVE' || user.blockedAt) return NextResponse.json({ error: 'This account cannot place orders — contact support.' }, { status: 403 });
+
+  // Refuse an unusable coin BEFORE the replace-unpaid step below, so asking
+  // for a coin the amount is too small for never cancels a good order.
+  const plan = await prisma.plan.findUnique({ where: { id: b.planId } });
+  if (!plan) return NextResponse.json({ error: 'Plan unavailable' }, { status: 400 });
+  const total = Number(plan.price) * b.qty, promo = isPromoPlan(plan);
+  if (!npCoin(b.coin) || !cryptoAmountAllowed(b.coin, total, promo)) {
+    return NextResponse.json({ error: npCoin(b.coin) ? cryptoMinCopy(total, promo) : 'Unknown coin.' }, { status: 400 });
+  }
 
   const body = { planId: b.planId, qty: b.qty, autoExtend: false, paymentMethod: 'crypto', payCoin: b.coin };
   let res = await placeOrderForUser(user.id, body);

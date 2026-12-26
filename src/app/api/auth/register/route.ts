@@ -15,9 +15,13 @@ import { trackServerEvent } from '@/lib/track';
 import { BURST_WINDOW_MS, BurstMeter, SIGNUP_BURST_ALERT, SIGNUP_DAY_ALERT, isUndeliverableEmail } from '@/lib/abuse-guard';
 
 const Schema = z.object({
-  name: z.string().min(2).max(80),
-  email: z.string().email().toLowerCase(),
-  password: z.string().min(8).max(128),
+  // One character is a full name in Chinese, Japanese and Korean (e.g. 王), so
+  // only an empty name is refused. Every message names its field: a bare
+  // "String must contain at least 2 character(s)" sent a buyer round the form
+  // nine times on 2026-12-26 before they found which field it meant.
+  name: z.string().trim().min(1, 'Please enter your name.').max(80, 'Name is too long (80 characters at most).'),
+  email: z.string().trim().email('Please enter a valid email address.').toLowerCase(),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128, 'Password is too long (128 characters at most).'),
   return: z.string().max(512).optional(), // purchase intent — threaded into the magic link
   src: z.string().max(64).optional(), // where the visitor came from (?src= on the link) — see lib/acquisition
 });

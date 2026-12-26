@@ -26,7 +26,8 @@ export function WhitelistPanel({
     start(async () => {
       try {
         const r = await addWhitelistIpAction(proxyId, ip);
-        toast('IP added', r.first ? `${r.ip} · this proxy now works only from the listed addresses` : r.ip, 'success');
+        if (r.pending) toast('Saved, not applied yet', WHITELIST_COPY.unsure, 'warning');
+        else toast('IP added', r.first ? `${r.ip} · this proxy now works only from the listed addresses` : r.ip, 'success');
         setOpen(false);
         setIp('');
         router.refresh();

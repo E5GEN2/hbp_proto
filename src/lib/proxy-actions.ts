@@ -41,7 +41,7 @@ export const addWhitelistIpAction = guarded(async function addWhitelistIpAction(
   whitelistPace(userId);
   const r = await addClientWhitelistIp(String(proxyId), userId, String(ip));
   revalidatePath(`/proxies/${proxyId}`);
-  return { ok: true, ip: r.ip, first: r.first }; // canonical stored form — the toast shows it
+  return { ok: true, ip: r.ip, first: r.first, pending: !!r.pending }; // canonical stored form — the toast shows it
 });
 
 export const removeWhitelistIpAction = guarded(async function removeWhitelistIpAction(proxyId: string, ip: string) {

@@ -36,8 +36,15 @@ export async function releaseProxyRow(tx: Tx, proxyId: string, now: Date, o: {
   // proxy would return to the pool with that list still there and refuse the
   // next client: a proxy that had a list always goes through the reset,
   // which removes it at the provider before the proxy is sold again.
+  // The proxy row is locked first — the lock a whitelist change takes: an add
+  // in flight either committed (its row is seen here) or waits and then finds
+  // the assignment closed. A change in the last minutes also forces the
+  // reset: its provider call may still be open, or may have been applied
+  // without a row.
+  await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${proxyId} FOR UPDATE`;
   const listed = await tx.proxyWhitelist.deleteMany({ where: { proxyId } });
-  const on = listed.count > 0 || await upstreamResetOnInTx(tx);
+  const recent = await tx.proxy.findFirst({ where: { id: proxyId, whitelistChangedAt: { gt: new Date(now.getTime() - 10 * 60_000) } }, select: { id: true } });
+  const on = listed.count > 0 || !!recent || await upstreamResetOnInTx(tx);
   const cur = on ? await tx.proxy.findUnique({ where: { id: proxyId }, select: { password: true } }) : null;
   const data: Prisma.ProxyUncheckedUpdateInput = on
     ? { ...releasedProxyData(now, true, o.toPool, cur ? passwordHash(cur.password, proxyId) : null)!, ...(o.health ? { health: o.health } : {}), label: null }

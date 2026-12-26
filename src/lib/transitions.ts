@@ -759,8 +759,12 @@ export async function suspendOrder({ orderId, actor, reason }: { orderId: string
     // without the password, so the manual password change would not cut it.
     // The rows are deleted here; the provider's entries right after the commit.
     const held = await tx.assignment.findMany({ where: { orderId, releasedAt: null }, select: { proxy: { select: { id: true, username: true } } } });
-    const wl = await tx.proxyWhitelist.deleteMany({ where: { proxyId: { in: held.map(h => h.proxy.id) } } });
-    if (wl.count > 0) whitelistToClear.push(...held.map(h => h.proxy));
+    // (proxy rows locked in id order — the lock a whitelist change takes, so
+    // an add in flight cannot store a row after this delete)
+    const heldIds = held.map(h => h.proxy.id).sort();
+    for (const id of heldIds) await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${id} FOR UPDATE`;
+    const wl = await tx.proxyWhitelist.deleteMany({ where: { proxyId: { in: heldIds } } });
+    whitelistToClear.push(...held.map(h => h.proxy)); // always: a provider entry may exist without a row
     await log(tx, actor.id, 'ORDER.SUSPEND', 'ORDER', orderId, `Suspended · ${reason} · creds hidden from client — ROTATE proxy password + IP-rotation link on the upstream manually`
       + (wl.count > 0 ? ` · the client's IP whitelist (${wl.count} ${wl.count === 1 ? 'entry' : 'entries'}) was removed` : ''));
     return { ok: true };
@@ -1695,7 +1699,7 @@ async function queueResetIfNeeded(
 // RELEASED → AVAILABLE. Same security-reset markers cancelOrder stamps when it
 // returns proxies to pool: the next client must never inherit live credentials.
 export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; actor: Actor }) {
-  await requireEmptyProviderWhitelist(proxyId); // no address of the previous client may stay listed at the provider
+  await requireEmptyProviderWhitelist(proxyId, 'released'); // no address of the previous client may stay listed at the provider
   return prisma.$transaction(async tx => {
     const proxy = await tx.proxy.findUnique({ where: { id: proxyId } });
     if (!proxy) throw new Error('Proxy not found');
@@ -1740,7 +1744,7 @@ export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; a
 export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confirm' }: { proxyId: string; actor: Actor; kind?: 'confirm' | 'override' }) {
   // A reset closed by hand skips the system's steps, the whitelist removal
   // included: it is done here, or the close is refused.
-  await requireEmptyProviderWhitelist(proxyId);
+  await requireEmptyProviderWhitelist(proxyId, 'reset');
   return prisma.$transaction(async tx => {
     const proxy = await tx.proxy.findUnique({ where: { id: proxyId } });
     if (!proxy) throw new Error('Proxy not found');

@@ -44,7 +44,7 @@ async function listedAtProvider(connectionId: string, ip: string): Promise<boole
   try { return (await X.listWhitelist(connectionId)).includes(ip); } catch { return null; }
 }
 
-export async function addClientWhitelistIp(proxyId: string, userId: string, raw: string): Promise<{ ip: string; first: boolean }> {
+export async function addClientWhitelistIp(proxyId: string, userId: string, raw: string): Promise<{ ip: string; first: boolean; pending?: boolean }> {
   const parsed = whitelistEntry(raw);
   // Ownership is answered before the input: a stranger learns nothing.
   const intent = await prisma.$transaction(async tx => {
@@ -79,7 +79,7 @@ export async function addClientWhitelistIp(proxyId: string, userId: string, raw:
     }
     if (listed === null) {
       await log(userId, 'PROXY.WHITELIST_FAILED', proxyId, `Add ${ip}: ${why(e)} · Xgodo could not be asked for the result · the address stays on the portal's list and the next sweep applies it`);
-      throw new Error(WHITELIST_COPY.unsure);
+      return { ip, first, pending: true };
     }
     applied = true;
   }
@@ -98,9 +98,10 @@ export async function removeClientWhitelistIp(proxyId: string, userId: string, r
   const ip = String(raw).slice(0, 64);
   const a = await prisma.$transaction(async tx => {
     const own = await lockOwned(tx, proxyId, userId);
-    if (!(await tx.proxyWhitelist.findUnique({ where: { proxyId_ip: { proxyId, ip } } }))) throw new Error('That address is not on the list'); // stale tab / already removed
+    const row = await tx.proxyWhitelist.findUnique({ where: { proxyId_ip: { proxyId, ip } }, select: { id: true } });
+    if (!row) throw new Error('That address is not on the list'); // stale tab / already removed
     await tx.proxy.update({ where: { id: proxyId }, data: { whitelistChangedAt: new Date() } });
-    return own;
+    return { ...own, rowId: row.id };
   });
   // A proxy the provider calls cannot reach has no list there: only the row goes.
   if (isXgodoLogin(a.proxy.username) && X.xgodoConfigured()) {
@@ -112,7 +113,7 @@ export async function removeClientWhitelistIp(proxyId: string, userId: string, r
       }
     }
   }
-  await prisma.proxyWhitelist.deleteMany({ where: { proxyId, ip } });
+  await prisma.proxyWhitelist.deleteMany({ where: { id: a.rowId } }); // the row this call saw, not a newer one
   const left = await prisma.proxyWhitelist.count({ where: { proxyId } });
   await log(userId, 'PROXY.WHITELIST_REMOVE', proxyId, `Client removed ${ip} · applied at Xgodo${left === 0 ? ' · the list is empty: the proxy accepts any address with its password again' : ''}`);
   return { last: left === 0 };
@@ -125,7 +126,13 @@ export async function clearProviderWhitelist(username: string): Promise<number> 
   if (!isXgodoLogin(username) || !X.xgodoConfigured()) return 0;
   let ips: string[];
   try { ips = await X.listWhitelist(username); }
-  catch (e) { if (e instanceof X.XgodoError && (e.status === 403 || e.status === 404)) return 0; throw e; }
+  catch (e) {
+    // A connection the account does not have has no list. That is decided
+    // from the account's connection list, not from the error's status.
+    const known = (await X.listConnections()).some(c => c.connectionId === username);
+    if (!known) return 0;
+    throw e;
+  }
   for (const ip of ips) await X.removeWhitelist(username, ip);
   return ips.length;
 }
@@ -134,9 +141,12 @@ export async function clearProviderWhitelist(username: string): Promise<number> 
  *  pool: no address of the previous client may stay on the provider's list
  *  (a listed address connects without the password, so a password changed
  *  by hand does not cut it). Refuses when that cannot be made sure. */
-export async function requireEmptyProviderWhitelist(proxyId: string): Promise<void> {
-  const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: { username: true } });
-  if (!p) return;
+export async function requireEmptyProviderWhitelist(proxyId: string, need: 'released' | 'reset'): Promise<void> {
+  // Only a proxy nobody holds: for any other state the caller's own checks
+  // refuse, and a client's live list must not be touched on the way there.
+  const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: { username: true, status: true, upstreamResetPending: true, _count: { select: { assignments: { where: { releasedAt: null } } } } } });
+  if (!p || p._count.assignments > 0) return;
+  if (need === 'released' ? p.status !== 'RELEASED' : !p.upstreamResetPending) return;
   let n: number;
   try { n = await clearProviderWhitelist(p.username); }
   catch (e) { throw new Error(`The previous client's IP whitelist at Xgodo could not be read or removed (${why(e)}). Listed addresses connect without the password, so the proxy cannot be handed on yet. Try again in a minute.`); }
@@ -156,7 +166,8 @@ export async function clearWhitelistsNow(proxies: { id: string; username: string
 export type WhitelistSync = { checked: number; fixed: string[]; cleared: string[]; failed: string[]; waiting: number };
 
 /** Sweep step. Makes the provider's lists equal to the portal's rows:
- *  - a rented proxy: exactly its rows (only entries the portal's own rule
+ *  - a proxy a client holds (open assignment, order not suspended, whatever
+ *    the proxy's status): exactly the rows that client stored in this rental (only entries the portal's own rule
  *    accepts are ever added);
  *  - every other proxy (free, parked, faulty, in a reset): an empty list — an
  *    entry left there keeps the previous client connected without a password
@@ -168,16 +179,35 @@ export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: 
   const out: WhitelistSync = { checked: 0, fixed: [], cleared: [], failed: [], waiting: 0 };
   if (!X.xgodoConfigured()) return out;
   const now = opts.now ?? new Date();
-  const select = { id: true, username: true, status: true, whitelistChangedAt: true, whitelist: { select: { ip: true } } } as const;
+  const select = {
+    id: true, username: true, status: true, whitelistChangedAt: true,
+    whitelist: { select: { id: true, ip: true, addedBy: true, addedAt: true } },
+    assignments: { where: { releasedAt: null }, select: { assignedAt: true, order: { select: { clientId: true, status: true } } } },
+  } as const;
+  type Row = { status: string; whitelistChangedAt: Date | null; whitelist: { id: number; ip: string; addedBy: string; addedAt: Date }[]; assignments: { assignedAt: Date; order: { clientId: string; status: string } }[] };
   const all = (await prisma.proxy.findMany({ select, orderBy: { id: 'asc' } })).filter(p => isXgodoLogin(p.username));
   if (all.length === 0) return out;
   let sizes: Map<string, number | undefined>;
   try { sizes = new Map((await X.listConnections()).map(c => [c.connectionId, c.whitelistCount])); }
   catch { return out; }
-  const wanted = (p: { status: string; whitelist: { ip: string }[] }) =>
-    p.status === 'ASSIGNED' ? p.whitelist.map(w => w.ip).filter(ip => whitelistEntry(ip).ok).sort() : [];
-  const inFlight = (p: { status: string; whitelistChangedAt: Date | null }) =>
-    p.status === 'ASSIGNED' && !!p.whitelistChangedAt && now.getTime() - p.whitelistChangedAt.getTime() < IN_FLIGHT_MS;
+  // The holder: the client of the open assignment, unless the order is
+  // suspended. The proxy's own status does not matter (a proxy in
+  // maintenance is still the client's).
+  const holder = (p: Row) => { const a = p.assignments.find(x => x.order.status !== 'SUSPENDED'); return a ? { clientId: a.order.clientId, since: a.assignedAt } : null; };
+  // A row counts only when the holder stored it during this rental.
+  const live = (p: Row) => { const h = holder(p); return h ? p.whitelist.filter(w => w.addedBy === h.clientId && w.addedAt >= h.since) : []; };
+  const wanted = (p: Row) => live(p).map(w => w.ip).filter(ip => whitelistEntry(ip).ok).sort();
+  const inFlight = (p: Row, at: Date) => !!holder(p) && !!p.whitelistChangedAt && at.getTime() - p.whitelistChangedAt.getTime() < IN_FLIGHT_MS;
+  // Rows nobody holds any more (a hand-over that raced a change): deleted, so
+  // they are never enforced for the next client and never shown to him.
+  for (const p of all) {
+    if (inFlight(p, now)) continue;
+    const keep = new Set(live(p).map(w => w.id)); const stale = p.whitelist.filter(w => !keep.has(w.id));
+    if (stale.length === 0) continue;
+    await prisma.proxyWhitelist.deleteMany({ where: { id: { in: stale.map(w => w.id) } } });
+    p.whitelist = p.whitelist.filter(w => keep.has(w.id));
+    await log(null, 'PROXY.WHITELIST_SYNC', p.id, `${stale.length} whitelist ${stale.length === 1 ? 'row' : 'rows'} that did not belong to the present rental removed from the portal`);
+  }
   // The start point moves every run, so a budget that ends early starves nobody.
   const start = Math.floor(now.getTime() / 300_000) % all.length;
   const rows = [...all.slice(start), ...all.slice(0, start)];
@@ -185,7 +215,7 @@ export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: 
   for (const p of rows) {
     if (!sizes.has(p.username)) continue; // the provider does not know the connection: nothing is listed there
     out.checked++;
-    if (inFlight(p)) continue;
+    if (inFlight(p, now)) continue;
     const want = wanted(p);
     const size = sizes.get(p.username);
     if (size !== undefined && size === want.length) continue;
@@ -197,13 +227,12 @@ export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: 
       // The state is read again right before the writes: the client may have
       // changed the list, or the proxy may have changed hands, meanwhile.
       const cur = await prisma.proxy.findUnique({ where: { id: p.id }, select });
-      if (!cur || cur.status !== p.status || wanted(cur).join() !== want.join()
-        || (cur.status === 'ASSIGNED' && !!cur.whitelistChangedAt && now.getTime() - cur.whitelistChangedAt.getTime() < IN_FLIGHT_MS)) continue;
+      if (!cur || !!holder(cur) !== !!holder(p) || holder(cur)?.clientId !== holder(p)?.clientId || wanted(cur).join() !== want.join() || inFlight(cur, now)) continue;
       fixes--;
       for (const ip of d.remove) await X.removeWhitelist(p.username, ip);
       for (const ip of d.add) await X.addWhitelist(p.username, ip, WHITELIST_PROVIDER_LABEL);
-      (p.status === 'ASSIGNED' ? out.fixed : out.cleared).push(p.id);
-      await log(null, 'PROXY.WHITELIST_SYNC', p.id, p.status === 'ASSIGNED'
+      (holder(p) ? out.fixed : out.cleared).push(p.id);
+      await log(null, 'PROXY.WHITELIST_SYNC', p.id, holder(p)
         ? `The list at Xgodo did not match the portal's: ${d.add.length} added, ${d.remove.length} removed`
         : `A proxy that is not rented had ${d.remove.length} whitelist ${d.remove.length === 1 ? 'entry' : 'entries'} at Xgodo: removed`);
     } catch { out.failed.push(p.id); }

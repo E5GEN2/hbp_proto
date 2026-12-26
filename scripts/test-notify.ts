@@ -1,7 +1,7 @@
 // Settings → Notifications: the two lists, the stored shape, and that every
 // e-mail template names a kind the form knows.
 import {
-  OPS_ALERTS, CLIENT_EMAILS, readNotifyState, writeNotifyState, notifyLocked, isOpsAlertKind, isEmailKind,
+  OPS_ALERTS, CLIENT_EMAILS, isSecurityAlert, readNotifyState, writeNotifyState, notifyLocked, isOpsAlertKind, isEmailKind,
 } from '../src/lib/notify-rules';
 import * as E from '../src/lib/email';
 
@@ -30,6 +30,9 @@ eq('a locked kind cannot be stored off', [writeNotifyState(null, 'ops', 'sweepEr
 eq('an unknown kind is ignored, junk is dropped', writeNotifyState({ ops: { nope: false, newOrder: false }, extra: 1 }, 'ops', 'alsoNope', false), { ops: { newOrder: false }, email: {} });
 eq('a kind of the other group is ignored', writeNotifyState(null, 'ops', 'welcome', false), { ops: {}, email: {} });
 eq('prototype names are not kinds', [isOpsAlertKind('constructor'), isEmailKind('toString'), isOpsAlertKind('__proto__'), isEmailKind(1)], [false, false, false, false]);
+
+eq('alerts that watch the admin accounts', Object.keys(OPS_ALERTS).filter(isSecurityAlert), ['adminSignIn', 'authAbuse']);
+eq('an e-mail kind or junk is not a security alert', [isSecurityAlert('security'), isSecurityAlert('constructor')], [false, false]);
 
 // Every template sets a kind from the list, so no e-mail can skip the switch.
 const templates: Record<string, { kind?: string }> = {

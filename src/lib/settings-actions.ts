@@ -1,6 +1,7 @@
 'use server';
 
-import { NOTIFY_KEY, OPS_ALERTS, CLIENT_EMAILS, isOpsAlertKind, isEmailKind, notifyLocked, writeNotifyState } from './notify-rules';
+import { NOTIFY_KEY, OPS_ALERTS, CLIENT_EMAILS, isOpsAlertKind, isEmailKind, notifyLocked, writeNotifyState, isSecurityAlert } from './notify-rules';
+import { adminTelegramEnabled, sendTelegram } from './telegram';
 import { clearNotifyCache } from './notify-switches';
 import { guarded } from './action-guard';
 
@@ -88,6 +89,11 @@ export const setNotificationSwitchAction = guarded(async function setNotificatio
     });
   });
   clearNotifyCache();
+  // An alert that watches the admin accounts was switched off: the admin chat
+  // is told once, straight to the chat (this message has no switch).
+  if (group === 'ops' && !value && isSecurityAlert(kind) && adminTelegramEnabled()) {
+    await sendTelegram(process.env.TELEGRAM_ADMIN_CHAT_ID, `⚠️ The alert "${def.label}" was switched off in Settings → Notifications by ${actor.name ?? actor.id}.`).catch(() => false);
+  }
   bust();
   return { ok: true };
 });

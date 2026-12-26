@@ -1,5 +1,6 @@
 'use server';
 
+import { parseTelegramHandle } from './telegram-handle';
 import { guarded } from './action-guard';
 
 import { revalidatePath } from 'next/cache';
@@ -87,14 +88,14 @@ export type ProfileSaveInput = {
 
 export const saveProfileAction = guarded(async function saveProfileAction(input: ProfileSaveInput) {
   const clientId = await getClientUserId();
-  if (input.telegram && !/^@?[a-zA-Z0-9_]{5,32}$/.test(input.telegram)) {
-    throw new Error('Telegram handle must be 5–32 chars, alphanumeric + underscore');
-  }
+  // One rule with the sign-up form (lib/telegram-handle).
+  const tg = parseTelegramHandle(input.telegram);
+  if (tg.error) throw new Error(tg.error);
   await prisma.user.update({
     where: { id: clientId },
     data: {
       ...(input.name !== undefined && { name: input.name.trim() }),
-      ...(input.telegram !== undefined && { telegram: input.telegram?.replace(/^@/, '') || null }),
+      ...(input.telegram !== undefined && { telegram: tg.value }),
       ...(input.country !== undefined && { country: input.country || null }),
     },
   });

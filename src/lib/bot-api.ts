@@ -63,3 +63,10 @@ export async function botClient(input: { telegramId: string; name: string; usern
   await trackServerEvent('register_submitted', { userId: id, path: '/bot', props: { via: 'telegram-bot', src: input.src ?? null } });
   return user;
 }
+
+// Plans only the Telegram bot sells (INTERNAL, never listed on the site):
+// the US remote phone rental, delivered by hand after payment (autoProvision off).
+export const BOT_ONLY_PLANS: ReadonlySet<string> = new Set(['PLAN-PHONE-US-30D']);
+export function botOnlyPlan(plan: { id: string; active: boolean; deletedAt: Date | null } | null | undefined): boolean {
+  return !!plan && plan.active && !plan.deletedAt && BOT_ONLY_PLANS.has(plan.id);
+}

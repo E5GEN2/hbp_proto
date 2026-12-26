@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { planOpenToClients } from '@/lib/checkout-policy';
+import { botOnlyPlan } from '@/lib/bot-api';
 import { renewalStale, RENEWAL_STALE_COPY } from '@/lib/expiry';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
@@ -64,7 +65,7 @@ function payPanelPayload(paymentId: string, np: NpDirectPayment) {
 // route (api/checkout/place) calls it for the signed-in client; the Telegram
 // bot route (api/bot/order) calls it for the account tied to a Telegram user.
 // Callers own authentication: userId must be a CLIENT with a verified contact.
-export async function placeOrderForUser(userId: string, body: unknown): Promise<NextResponse> {
+export async function placeOrderForUser(userId: string, body: unknown, opts: { bot?: boolean } = {}): Promise<NextResponse> {
   const parse = Schema.safeParse(body);
   if (!parse.success) return NextResponse.json({ error: parse.error.issues[0]?.message ?? 'Bad input' }, { status: 400 });
   const { planId, qty, autoExtend, paymentMethod, renewOf, expectedTotal, expectedExpiry } = parse.data;
@@ -115,7 +116,7 @@ export async function placeOrderForUser(userId: string, body: unknown): Promise<
     prisma.plan.findUnique({ where: { id: planId } }),
     prisma.catalogItem.findMany({ where: { kind: 'REGION', enabled: true }, select: { value: true } }),
   ]);
-  if (!plan || !planOpenToClients(plan, new Set(liveRegionItems.map(r => r.value)))) {
+  if (!plan || !(planOpenToClients(plan, new Set(liveRegionItems.map(r => r.value))) || (opts.bot && botOnlyPlan(plan)))) {
     return NextResponse.json({ error: 'Plan unavailable' }, { status: 400 });
   }
   // Promo plan (Trial): one proxy, never auto-renewed (lib/promo.ts).

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { botAuthorized } from '@/lib/bot-api';
+import { botAuthorized, botOnlyPlan } from '@/lib/bot-api';
 import { planOpenToClients } from '@/lib/checkout-policy';
 import { isPromoPlan } from '@/lib/promo';
 import { planTermHours, termLabel } from '@/lib/plan-term';
@@ -23,11 +23,11 @@ export async function GET(req: Request) {
   const coinsFor = (price: number, promo: boolean) =>
     !npEnabled() ? [] : (promo ? promoCoins(price) : price >= CRYPTO_MIN_USD ? NP_COINS : []).map(c => ({ code: c.code, label: c.label, network: c.network, memo: !!c.memo }));
   return NextResponse.json({
-    plans: plans.filter(p => planOpenToClients(p, live)).map(p => {
+    plans: plans.filter(p => planOpenToClients(p, live) || botOnlyPlan(p)).map(p => {
       const price = Number(p.price), promo = isPromoPlan(p);
       return {
         id: p.id, name: p.name, price, durationDays: p.durationDays, termHours: planTermHours(p), term: termLabel(p), region: p.region, carrier: p.carrier,
-        promo, free: Math.max(0, p.availableQuota - (used.get(p.id) ?? 0)), coins: coinsFor(price, promo),
+        promo, botOnly: botOnlyPlan(p), free: Math.max(0, p.availableQuota - (used.get(p.id) ?? 0)), coins: coinsFor(price, promo),
       };
     }),
   });

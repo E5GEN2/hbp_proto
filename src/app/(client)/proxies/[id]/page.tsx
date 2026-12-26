@@ -13,6 +13,9 @@ import { suggestedIp, WHITELIST_COPY } from '@/lib/whitelist-rules';
 import { whitelistAvailable as canWhitelist } from '@/lib/proxy-whitelist';
 import { RotationUrlPanel } from '@/components/client/RotationUrlPanel';
 import { ProxyLabelEdit } from '@/components/client/ProxyLabelEdit';
+import { credentialChangeAvailable, credentialUsage } from '@/lib/proxy-credentials';
+import { CRED_COPY, credWaitText, type CredKind } from '@/lib/credential-rules';
+import { xgodoLinkId } from '@/lib/upstream/reset-rules';
 import { ConnectionCheck } from '@/components/client/ConnectionCheck';
 import { asProbeFail, probeClientText } from '@/lib/probe-rules';
 import { fmtAdminStamp } from '@/lib/date';
@@ -42,6 +45,11 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
   const myIp = suggestedIp((await headers()).get('x-forwarded-for'));
   const whitelistAvailable = canWhitelist(proxy);
   const whitelistOn = proxy.whitelist.length > 0;
+  // Password / rotation URL change: why a button is off, and what is left today.
+  const credAvailable = credentialChangeAvailable(proxy);
+  const usage = await credentialUsage(proxy.id, session!.user.id);
+  const credOff = (kind: CredKind) => !credAvailable ? CRED_COPY.notAvailable
+    : usage[kind].nextAt ? CRED_COPY.limit(kind, credWaitText(usage[kind].nextAt!, Date.now())) : null;
 
   return (
     <>
@@ -75,8 +83,8 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
                 ip: proxy.ip, port: proxy.port,
                 username: proxy.username, password: proxy.password,
                 carrier: proxy.carrier, region: proxy.region,
-              }]} />
-              <RotationUrlPanel rotationUrl={proxy.rotationUrl} />
+              }]} reset={{ proxyId: proxy.id, off: credOff('password'), left: usage.password.left, hasLink: !!xgodoLinkId(proxy.rotationUrl), whitelistOn }} />
+              <RotationUrlPanel rotationUrl={proxy.rotationUrl} reset={{ proxyId: proxy.id, off: xgodoLinkId(proxy.rotationUrl) ? credOff('link') : CRED_COPY.notAvailable, left: usage.link.left }} />
               <WhitelistPanel proxyId={proxy.id} entries={proxy.whitelist.map(w => ({ id: w.id, ip: w.ip }))} myIp={myIp} available={whitelistAvailable} />
             </div>
 

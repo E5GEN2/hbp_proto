@@ -75,6 +75,14 @@ export async function listConnections(): Promise<XgodoConnection[]> {
   }));
 }
 
+/** The password Xgodo has for one connection NOW. Used only to settle a
+ *  password change whose answer was lost. null = no such connection. */
+export async function connectionPassword(connectionId: string): Promise<string | null> {
+  const j = await call<{ connections?: Record<string, unknown>[] }>('/devices/connections/list', {});
+  const c = (j.connections ?? []).find(x => String(x.connectionId) === connectionId);
+  return c && typeof c.password === 'string' && c.password ? c.password : null;
+}
+
 /** What Xgodo last heard from a phone. `online` is the phone's app talking
  *  to Xgodo — it does NOT prove that the proxy through the phone works (only
  *  a request through the proxy does). null = the account has no such phone. */

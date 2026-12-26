@@ -10,6 +10,7 @@ import {
 import { probeProxy } from '../proxy-probe';
 import { probeColumns, probeFailText, mapPool } from '../probe-rules';
 import * as X from './xgodo';
+import { credBusy } from '../credential-rules';
 
 /** state: done = reset finished · waiting = the provider steps are done, the
  *  proxy has not answered a test request yet · failed = this attempt failed · none = no
@@ -29,6 +30,7 @@ const FIELDS = {
   id: true, username: true, rotationUrl: true, status: true, health: true,
   upstreamResetPending: true, upstreamResetReturn: true, upstreamResetStep: true, upstreamResetManual: true,
   upstreamResetAttempts: true, upstreamResetClaimedAt: true, upstreamResetError: true, upstreamDeviceId: true,
+  credentialChangeAt: true,
 } as const;
 
 /** The run no longer owns the proxy (an admin closed the reset, a new release
@@ -72,6 +74,11 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     // The lease holds for everybody, an admin's Retry included: two runs must
     // never talk to the provider about the same proxy at the same time.
     if (resetLeased(p, now.getTime())) return out('running');
+    // The client's own password or link change is still talking to the
+    // provider (it started before the rental ended). Its result must be
+    // saved first, or this run would change a value that is about to be
+    // replaced. It ends or expires within CRED_BUSY_MS; the next run goes on.
+    if (credBusy(p.credentialChangeAt, now.getTime())) return out('skipped');
     if (!opts.force && (p.upstreamResetManual || !resetDue(p, now.getTime()))) return out('skipped');
 
     const claim = await prisma.proxy.updateMany({

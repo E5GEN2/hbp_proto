@@ -10,3 +10,5 @@ export const updateAutoRotateAction = unwrapAction(S.updateAutoRotateAction);
 export const updateProxyLabelAction = unwrapAction(S.updateProxyLabelAction);
 export const logCredentialViewAction = unwrapAction(S.logCredentialViewAction);
 export const checkProxyAction = unwrapAction(S.checkProxyAction);
+export const resetProxyPasswordAction = unwrapAction(S.resetProxyPasswordAction);
+export const resetProxyLinkAction = unwrapAction(S.resetProxyLinkAction);

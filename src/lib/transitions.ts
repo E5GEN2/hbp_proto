@@ -375,7 +375,7 @@ export async function markPaymentPaid({
 
     return { ok: true, ...(pay.orderId ? {} : { credited: credit.amount, partial: credit.partial }) };
   });
-  if (adminAlert) await sendAdminTelegram(adminAlert);
+  if (adminAlert) await sendAdminTelegram(adminAlert, 'newOrder');
   for (const e of emailOutbox) await sendEmail(e);
   await flushTelegram(telegramOutbox);
   // A confirmed deposit credited the client's balance — a grace-window order
@@ -2664,7 +2664,7 @@ export async function createOrderByAdmin({ input, actor }: { input: NewOrderInpu
 
     return { ok: true, orderId };
   });
-  if (adminAlert) await sendAdminTelegram(adminAlert);
+  if (adminAlert) await sendAdminTelegram(adminAlert, 'newOrder');
   return result;
 }
 

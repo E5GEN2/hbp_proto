@@ -1,3 +1,6 @@
+import { NotificationsForm } from '@/components/admin/settings/NotificationsForm';
+import { NOTIFY_KEY } from '@/lib/notify-rules';
+import { loadNotifyState } from '@/lib/notify-switches';
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
 import { prisma } from '@/lib/prisma';
@@ -36,6 +39,7 @@ const TAB_LOG_FILTER: Partial<Record<SettingsTab, Prisma.LogWhereInput>> = {
   payments: { objectId: { startsWith: 'provider.' } },
   catalog:  { objectId: { startsWith: 'catalog.' } },
   banner:   { objectId: ANNOUNCEMENT_KEY },
+  notifications: { objectId: { startsWith: `${NOTIFY_KEY}.` } },
 };
 
 const ROLE_CHIP: Record<string, { cls: string; label: string }> = {
@@ -43,23 +47,6 @@ const ROLE_CHIP: Record<string, { cls: string; label: string }> = {
   ADMIN_OPS:     { cls: 'ops', label: 'Operations' },
   ADMIN_SUPPORT: { cls: 'support', label: 'Support' },
 };
-
-// What the portal sends today. Each line names a message that exists in
-// src/lib/email.ts / src/lib/telegram.ts; keep the two in step.
-const CLIENT_MESSAGES: { what: string; how: string }[] = [
-  { what: 'E-mail address confirmation, password reset, password changed, welcome', how: 'E-mail · always' },
-  { what: 'Order paid in crypto, proxies delivered, crypto top-up confirmed', how: 'E-mail · always' },
-  { what: 'Order paid from the balance', how: 'Portal bell only' },
-  { what: 'Renewal reminder before expiry', how: 'E-mail · the client can switch off renewal reminders' },
-  { what: 'Auto-renew result (renewed or failed)', how: 'E-mail · always' },
-  { what: 'Order suspended or resumed; proxy faulty, replaced, released or in maintenance', how: 'E-mail · the client can switch off incident e-mails' },
-  { what: 'Every order, payment and proxy event above', how: 'Bell in the client portal · always' },
-];
-const OPERATOR_MESSAGES: { what: string }[] = [
-  { what: 'New paid order (including orders you create and mark paid)' },
-  { what: 'Crypto payment that needs attention (partial, late, or mismatched)' },
-  { what: 'Admin sign-in' },
-];
 
 export default async function AdminSettingsPage(props: { searchParams: Promise<{ tab?: string | string[] }> }) {
   const searchParams = await props.searchParams;
@@ -174,7 +161,8 @@ function ChannelRow({ label, desc, ok, okWord = 'Configured', offWord = 'Not con
   );
 }
 
-function NotificationsTab() {
+async function NotificationsTab() {
+  const state = await loadNotifyState(true);
   const email = emailEnabled();
   const tgClient = telegramEnabled();
   const tgAdmin = adminTelegramEnabled();
@@ -182,7 +170,7 @@ function NotificationsTab() {
     <>
       <section className="settings-block">
         <div className="settings-block-head"><span className="settings-section-title">Channels</span></div>
-        <div className="settings-section-desc">Channels are connected in the server environment, not here. Without e-mail, order and incident e-mails are skipped silently, password reset and address confirmation tell the client they are unavailable, and new accounts are not asked to confirm their address. Without Telegram nothing is sent and nothing is shown.</div>
+        <div className="settings-section-desc">Channels are connected in the server environment, not here. The switches below choose which messages go out through a connected channel. Without e-mail, order and incident e-mails are skipped silently, password reset and address confirmation tell the client they are unavailable, and new accounts are not asked to confirm their address. Without Telegram nothing is sent and nothing is shown.</div>
         <ChannelRow label="E-mail to clients" desc="All client e-mails, including password reset." ok={email} />
         <div className="setting-row">
           <div className="setting-row-text">
@@ -194,27 +182,7 @@ function NotificationsTab() {
         <ChannelRow label="Telegram alerts to you" desc="Operator alerts to the admin chat." ok={tgAdmin} />
       </section>
 
-      <section className="settings-block">
-        <div className="settings-block-head"><span className="settings-section-title">Sent to clients</span></div>
-        <div className="settings-section-desc">These messages are sent automatically. Clients choose their own e-mail preferences in the portal; there is nothing to switch here.</div>
-        {CLIENT_MESSAGES.map(m => (
-          <div className="setting-row" key={m.what}>
-            <div className="setting-row-text"><span className="setting-row-label">{m.what}</span></div>
-            <div className="setting-row-control"><span className="setting-row-desc">{m.how}</span></div>
-          </div>
-        ))}
-      </section>
-
-      <section className="settings-block">
-        <div className="settings-block-head"><span className="settings-section-title">Sent to you</span></div>
-        <div className="settings-section-desc">Telegram alerts to the admin chat. The bell in this panel shows orders and payments that need action.</div>
-        {OPERATOR_MESSAGES.map(m => (
-          <div className="setting-row" key={m.what}>
-            <div className="setting-row-text"><span className="setting-row-label">{m.what}</span></div>
-            <div className="setting-row-control"><span className="setting-row-desc">Telegram</span></div>
-          </div>
-        ))}
-      </section>
+      <NotificationsForm state={state} emailReady={email} telegramReady={tgAdmin} />
     </>
   );
 }

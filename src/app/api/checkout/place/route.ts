@@ -455,7 +455,7 @@ export async function POST(req: Request) {
     throw e;
   }
 
-  if (adminAlert) await sendAdminTelegram(adminAlert);
+  if (adminAlert) await sendAdminTelegram(adminAlert, 'newOrder');
 
   // Analytics funnel (never throws). Instant methods are paid right here;
   // crypto is confirmed later by settle-payment.

@@ -1,3 +1,5 @@
+import type { OpsAlertKind } from './notify-rules';
+import { opsAlertOn } from './notify-switches';
 // Telegram Bot API sender — REST via fetch, no SDK. Mirrors email.ts: without
 // TELEGRAM_BOT_TOKEN every send is a silent no-op so flows never break.
 //
@@ -55,8 +57,11 @@ export function adminTelegramEnabled() {
 
 /** Best-effort alert to the admin ops chat. Never throws; bounded by the
     5s send timeout, so it cannot stall a checkout/IPN response. */
-export async function sendAdminTelegram(text: string): Promise<boolean> {
+export async function sendAdminTelegram(text: string, kind: OpsAlertKind): Promise<boolean> {
   if (!adminTelegramEnabled()) return false;
+  // Switched off in Settings → Notifications: not sent, and the caller reads
+  // `false` like for any alert that was not delivered.
+  if (!(await opsAlertOn(kind))) return false;
   return sendTelegram(process.env.TELEGRAM_ADMIN_CHAT_ID, text);
 }
 

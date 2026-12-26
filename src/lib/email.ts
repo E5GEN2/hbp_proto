@@ -12,6 +12,8 @@ import { appUrl } from './app-url';
 import { BRAND_FULL, BRAND_WORDMARK } from './brand';
 import { UNVERIFIED_ACCOUNT_TTL_DAYS } from './abuse-guard';
 
+import type { EmailKind } from './notify-rules';
+import { emailOn } from './notify-switches';
 const RESEND_API = 'https://api.resend.com/emails';
 
 export function emailEnabled() {
@@ -22,7 +24,11 @@ function fromAddress() {
   return process.env.EMAIL_FROM ?? `${BRAND_FULL} <no-reply@odatai.com>`;
 }
 
-export async function sendEmail(input: { to: string; subject: string; html: string; text?: string }): Promise<boolean> {
+// `kind` comes from the template (every template sets it). A kind an admin
+// switched off in Settings → Notifications is not sent; the caller reads
+// `false`, as for any message that was not delivered. No kind = sent.
+export async function sendEmail(input: { to: string; subject: string; html: string; text?: string; kind?: EmailKind }): Promise<boolean> {
+  if (input.kind && !(await emailOn(input.kind))) return false;
   if (!emailEnabled()) {
     console.warn(`[email] RESEND_API_KEY not set — skipped "${input.subject}" → ${input.to}`);
     return false;
@@ -107,6 +113,7 @@ function cta(label: string, href: string) {
 
 export function passwordResetEmail(link: string) {
   return {
+    kind: 'security' as EmailKind,
     subject: `Reset your ${BRAND_FULL} password`,
     html: shell(
       'Reset your password',
@@ -124,6 +131,7 @@ export function passwordResetEmail(link: string) {
 // link. Transactional — never pref-gated.
 export function emailVerificationEmail(code: string, link: string, ttlMinutes: number) {
   return {
+    kind: 'security' as EmailKind,
     subject: `Verify your ${BRAND_FULL} email`,
     html: shell(
       'Confirm your email',
@@ -140,6 +148,7 @@ export function emailVerificationEmail(code: string, link: string, ttlMinutes: n
 
 export function welcomeEmail(name: string) {
   return {
+    kind: 'welcome' as EmailKind,
     subject: `Welcome to ${BRAND_FULL}`,
     html: shell(
       `Welcome, ${name}!`,
@@ -153,6 +162,7 @@ export function welcomeEmail(name: string) {
 
 export function orderPaidEmail(orderId: string, active: boolean) {
   return {
+    kind: 'orderPaid' as EmailKind,
     subject: `Payment received — order ${orderId}`,
     html: shell(
       'Payment received',
@@ -176,6 +186,7 @@ export function orderPaidEmail(orderId: string, active: boolean) {
 export function proxiesReadyEmail(orderId: string, qty: number, restored: boolean) {
   const count = `${qty} mobile ${qty === 1 ? 'proxy' : 'proxies'}`;
   return {
+    kind: 'proxiesReady' as EmailKind,
     subject: restored ? `Proxies restored — order ${orderId}` : `Your proxies are ready — order ${orderId}`,
     html: shell(
       restored ? 'Proxies restored' : 'Your proxies are ready',
@@ -193,6 +204,7 @@ export function proxiesReadyEmail(orderId: string, qty: number, restored: boolea
 
 export function orderRenewedEmail(orderId: string, newExpiry: string) {
   return {
+    kind: 'orderPaid' as EmailKind,
     subject: `Order ${orderId} renewed`,
     html: shell(
       'Order renewed',
@@ -205,6 +217,7 @@ export function orderRenewedEmail(orderId: string, newExpiry: string) {
 
 export function renewalReminderEmail(orderId: string, expiresOn: string) {
   return {
+    kind: 'renewalReminder' as EmailKind,
     subject: `Order ${orderId} expires soon`,
     html: shell(
       'Renewal reminder',
@@ -217,6 +230,7 @@ export function renewalReminderEmail(orderId: string, expiresOn: string) {
 
 export function autoRenewedEmail(orderId: string, newExpiry: string, via: string) {
   return {
+    kind: 'autoRenew' as EmailKind,
     subject: `Order ${orderId} auto-renewed`,
     html: shell(
       'Order auto-renewed',
@@ -229,6 +243,7 @@ export function autoRenewedEmail(orderId: string, newExpiry: string, via: string
 
 export function autoRenewFailedGraceEmail(orderId: string, graceEnd: string, reason: string) {
   return {
+    kind: 'autoRenew' as EmailKind,
     subject: `Action needed — auto-renew failed for ${orderId}`,
     html: shell(
       'Auto-renew failed',
@@ -242,6 +257,7 @@ export function autoRenewFailedGraceEmail(orderId: string, graceEnd: string, rea
 
 export function autoRenewFailedExpiredEmail(orderId: string) {
   return {
+    kind: 'autoRenew' as EmailKind,
     subject: `Order ${orderId} expired — auto-renew could not complete`,
     html: shell(
       'Order expired',
@@ -258,6 +274,7 @@ export function autoRenewFailedExpiredEmail(orderId: string) {
 // callers check the pref before queueing; transactional mail never gates.
 export function incidentEmail(subject: string, lines: string[], linkPath: string, linkLabel = 'View details') {
   return {
+    kind: 'incident' as EmailKind,
     subject,
     html: shell(subject, lines.map(p).join('') + cta(linkLabel, appUrl(linkPath))),
     text: `${lines.map(l => l.replace(/<[^>]+>/g, '')).join(' ')} ${appUrl(linkPath)}`,
@@ -268,6 +285,7 @@ export function incidentEmail(subject: string, lines: string[], linkPath: string
 // The Settings page promises exactly this alert — now it exists.
 export function passwordChangedEmail() {
   return {
+    kind: 'security' as EmailKind,
     subject: `Your ${BRAND_FULL} password was changed`,
     html: shell(
       'Password changed',
@@ -281,6 +299,7 @@ export function passwordChangedEmail() {
 
 export function depositConfirmedEmail(amount: string, newBalance: string) {
   return {
+    kind: 'balance' as EmailKind,
     subject: 'Balance top-up confirmed',
     html: shell(
       'Top-up confirmed',
@@ -300,6 +319,7 @@ export function depositConfirmedEmail(amount: string, newBalance: string) {
 // money is on the balance — and the mail must not say "renew".
 export function trialExtraChargeCreditedEmail(amount: string, newBalance: string, orderId: string) {
   return {
+    kind: 'balance' as EmailKind,
     subject: 'Your payment was added to your balance',
     html: shell(
       'Payment credited to your balance',
@@ -313,6 +333,7 @@ export function trialExtraChargeCreditedEmail(amount: string, newBalance: string
 
 export function lateRenewalCreditedEmail(amount: string, newBalance: string, orderId: string) {
   return {
+    kind: 'balance' as EmailKind,
     subject: 'Your payment was added to your balance',
     html: shell(
       'Payment credited to your balance',

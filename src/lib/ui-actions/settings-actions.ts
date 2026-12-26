@@ -5,6 +5,7 @@ import * as S from '@/lib/settings-actions';
 import { unwrapAction } from './unwrap';
 
 export const setSystemFlagAction = unwrapAction(S.setSystemFlagAction);
+export const setNotificationSwitchAction = unwrapAction(S.setNotificationSwitchAction);
 export const saveAnnouncementAction = unwrapAction(S.saveAnnouncementAction);
 export const saveGraceRulesAction = unwrapAction(S.saveGraceRulesAction);
 export const addCatalogItemAction = unwrapAction(S.addCatalogItemAction);

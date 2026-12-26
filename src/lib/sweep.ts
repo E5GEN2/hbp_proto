@@ -1,3 +1,5 @@
+import type { EmailKind } from './notify-rules';
+import { opsAlertOn } from './notify-switches';
 import { prisma } from './prisma';
 import { fmtDate } from './date';
 import { attemptAutoRenew } from './auto-renew';
@@ -134,7 +136,7 @@ export async function runSweep(): Promise<SweepResult> {
   if (running) return { ranAt, expired: 0, released: 0, reminders: 0, bucketUpdates: 0, timedOutPayments: 0, cancelledOrders: 0, autoRenewed: 0, autoRenewFailed: 0, backfilled: 0, reconciled: 0, dutiesCleared: 0, purgedAccounts: 0, upstreamResets: 0, errors: 0, skipped: true };
   running = true;
   const telegramOutbox: { chatId: string | null; text: string }[] = [];
-  const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
+  const emailOutbox: { to: string; subject: string; html: string; text?: string; kind?: EmailKind }[] = [];
   // Error isolation (LC-05). `id` null = the step's own query or setup failed;
   // otherwise the row it was working on. The catch sits OUTSIDE every
   // transaction, so a failing iteration still rolls back as a whole.
@@ -583,7 +585,9 @@ export async function runSweep(): Promise<SweepResult> {
           if (o.client.emailIncidents && (outcome.fully || outcome.activated)) {
             emailOutbox.push({ to: o.client.email, ...incidentEmail(
               outcome.activated ? `Order ${o.id} activated` : `Proxies restored on order ${o.id}`,
-              [`${msg}.`], `/orders/${o.id}`, 'View order') });
+              [`${msg}.`], `/orders/${o.id}`, 'View order'),
+              // The same event as a delivery by an admin: one switch for both.
+              kind: 'proxiesReady' });
           }
           await log('ORDER.BACKFILL', 'ORDER', o.id,
             `Auto-filled ${outcome.added} ${outcome.added === 1 ? 'proxy' : 'proxies'} from pool · now ${outcome.live}/${o.qty}`);
@@ -864,7 +868,7 @@ export async function runSweep(): Promise<SweepResult> {
       upstreamResets += a.returned;
       const waiting = [...r.manual, ...r.noToken, ...a.late];
       if (waiting.length === 0) lastResetReminder = null;
-      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken, a.late))) {
+      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken, a.late), 'resetWaiting')) {
         lastResetReminder = { ids: waiting, at: Date.now() };
       }
     });
@@ -884,8 +888,13 @@ export async function runSweep(): Promise<SweepResult> {
         const key = JSON.stringify([lists.down.map(d => [d.id, d.status, d.orderId]), lists.back]);
         const now = Date.now();
         if (lastProbeAlert && lastProbeAlert.key === key && now - lastProbeAlert.at < 15 * 60_000) { if (lists.stale.length) await markProbeAlerts([], lists.stale); return; }
+        // Alert switched off in Settings: nothing is sent. Recoveries are
+        // closed without a message, so switching the alert on later does not
+        // report an old recovery; proxies that are down then are reported.
+        if (!(await opsAlertOn('proxyHealth'))) { if (lists.back.length || lists.stale.length) await markProbeAlerts([], [...lists.back, ...lists.stale]); return; }
         lastProbeAlert = { key, at: now };
-        if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back))) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
+        if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back), 'proxyHealth')) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
+        else if (lists.stale.length) await markProbeAlerts([], lists.stale);
       } else if (lists.stale.length) await markProbeAlerts([], lists.stale);
     });
 
@@ -927,7 +936,7 @@ export async function runSweep(): Promise<SweepResult> {
       // The throttle is armed only by a DELIVERED message (sendAdminTelegram
       // never throws; it returns false on a timeout / 4xx / missing chat id):
       // a lost send must not silence the alert for the next hour.
-      if (shouldAlert(lastErrorAlert, signature, Date.now()) && await sendAdminTelegram(formatSweepAlert(errors))) {
+      if (shouldAlert(lastErrorAlert, signature, Date.now()) && await sendAdminTelegram(formatSweepAlert(errors), 'sweepErrors')) {
         lastErrorAlert = { signature, at: Date.now() };
       }
     }

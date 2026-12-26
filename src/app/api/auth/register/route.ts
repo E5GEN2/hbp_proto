@@ -45,7 +45,7 @@ function alertOps(meter: BurstMeter, kind: 'signup' | 'signup_capped', window: s
   if (!meter.hit(now)) return;
   void sendAdminTelegram(adminBurstAlert({
     kind, count: meter.count, window, adminUrl: appUrl('/admin/logs?type=auth'),
-  })).then(ok => { if (!ok) meter.undelivered(now); }).catch(() => {});
+  }), 'authAbuse').then(ok => { if (!ok) meter.undelivered(now); }).catch(() => {});
 }
 
 // A site-wide cap is full: nothing this visitor did, and nothing they can

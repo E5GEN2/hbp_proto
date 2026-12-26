@@ -160,7 +160,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
           expected: money(Number(payment.gross)),
           orderRef: order.id,
           adminUrl: appUrl(`/admin/payments/${payment.id}`),
-        }));
+        }), 'crypto');
       } catch { /* best-effort alert */ }
       return { ok: true, kind: 'review' };
     }
@@ -433,7 +433,7 @@ export async function settleAwaitingPayment(paymentId: string, via: string, opts
     assigned: finalAssigned,
     adminUrl: appUrl(`/admin/orders/${order.id}`),
     via,
-  }));
+  }), 'newOrder');
   await trackServerEvent('payment_confirmed', { userId: order.clientId, props: { kind: 'order', amount: Number(order.amount), usd: Number(order.amount), qty: order.qty, duration: order.plan.durationDays, plan: order.planId, trial: isPromoPlan(order.plan), method: String(payment.method ?? ''), via } });
   return { ok: true, kind: 'order' };
 }

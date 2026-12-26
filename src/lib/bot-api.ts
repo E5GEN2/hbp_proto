@@ -1,0 +1,52 @@
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
+import { prisma } from '@/lib/prisma';
+import { nextUserId } from '@/lib/id';
+import { acquisitionTag } from '@/lib/acquisition';
+import { trackServerEvent } from '@/lib/track';
+
+// Server-to-server API for the @odatai_proxy_bot Telegram bot (owner decision
+// 2026-12-26: Telegram buyers pay by crypto inside the bot, without the site's
+// sign-up and email code). The bot holds BOT_API_KEY; every route refuses
+// without it. Unset key = the API is off.
+
+export function botAuthorized(req: Request): boolean {
+  const key = process.env.BOT_API_KEY;
+  if (!key || key.length < 24) return false;
+  const got = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  const a = Buffer.from(got), b = Buffer.from(key);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// A Telegram buyer's account: one CLIENT per Telegram user id. Its email is a
+// placeholder on the reserved .invalid TLD, which sendEmail never mails
+// (isUndeliverableEmail), so nothing bounces; the bot is its contact channel.
+// The Telegram chat proves the contact, so it counts as verified.
+export function botEmail(telegramId: string): string {
+  return `tg${telegramId}@telegram.invalid`;
+}
+
+export async function botClient(input: { telegramId: string; name: string; username?: string | null; src?: string | null }) {
+  const email = botEmail(input.telegramId);
+  const found = await prisma.user.findUnique({ where: { email } });
+  if (found) return found;
+  const id = await nextUserId();
+  const name = (input.name || '').trim().slice(0, 80) || `Telegram ${input.telegramId}`;
+  const passwordHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10); // no password sign-in
+  const user = await prisma.user.create({
+    data: {
+      id, name, email, passwordHash, role: 'CLIENT', balance: 0,
+      emailVerifiedAt: new Date(),
+      telegram: input.username ? `@${input.username.replace(/^@/, '')}` : input.telegramId,
+      acquisition: acquisitionTag(input.src ?? undefined) ?? 'telegram-bot',
+    },
+  });
+  await prisma.paymentMethod.create({
+    data: { id: `pm_balance_${id.toLowerCase()}`, userId: id, kind: 'BALANCE', brand: 'Account balance', locked: true },
+  });
+  await prisma.log.create({
+    data: { actorId: id, action: 'AUTH.REGISTER', objectType: 'AUTH', objectId: id, detail: `Account created by the Telegram bot for Telegram user ${input.telegramId}` },
+  }).catch(() => {});
+  await trackServerEvent('register_submitted', { userId: id, path: '/bot', props: { via: 'telegram-bot', src: input.src ?? null } });
+  return user;
+}

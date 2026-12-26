@@ -1,4 +1,5 @@
 import { TELEGRAM_SUPPORT_URL } from './support';
+import { isUndeliverableEmail } from '@/lib/abuse-guard';
 // Transactional email via the Resend REST API. Deliberately no SDK — this
 // environment has no local Node toolchain to refresh pnpm-lock, and the API
 // is a single POST.
@@ -29,6 +30,9 @@ function fromAddress() {
 // `false`, as for any message that was not delivered. No kind = sent.
 export async function sendEmail(input: { to: string; subject: string; html: string; text?: string; kind?: EmailKind }): Promise<boolean> {
   if (input.kind && !(await emailOn(input.kind))) return false;
+  // Reserved domains (.invalid etc.) have no mailbox — Telegram-bot accounts
+  // carry tg<id>@telegram.invalid. Never hand those to the provider.
+  if (isUndeliverableEmail(input.to)) return false;
   if (!emailEnabled()) {
     console.warn(`[email] RESEND_API_KEY not set — skipped "${input.subject}" → ${input.to}`);
     return false;

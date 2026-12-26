@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
-import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY, answerWait, answerWaitStart, resetStepsDone, resetReturnsToPool, RESET_SETTLE_MS } from '@/lib/upstream/reset-rules';
+import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY, answerShown, answerWaitStart, resetStepsDone, resetReturnsToPool, RESET_SETTLE_MS } from '@/lib/upstream/reset-rules';
 import { noAnswer, NO_ANSWER_LABEL, probeFailText, asProbeFail, PROBE_ALERT_FAILS } from '@/lib/probe-rules';
 import { HealthCheckButton } from '@/components/admin/HealthCheckButtons';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
@@ -48,7 +48,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   // A proxy that was moved meanwhile (faulty, maintenance) has nothing to
   // wait for: the system closes its reset on the next run, with no test.
   const closing = resetStepsDone(proxy) && !resetReturnsToPool(proxy);
-  const answer = closing ? 'none' : answerWait(proxy, Date.now());
+  const answer = closing ? 'none' : answerShown(proxy, Date.now());
   // Only a test of THIS wait counts as its "last test".
   const testedInWait = !!proxy.probeAt && proxy.probeAt.getTime() >= answerWaitStart(proxy) + RESET_SETTLE_MS;
   // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.

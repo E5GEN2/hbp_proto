@@ -878,7 +878,7 @@ export async function runSweep(): Promise<SweepResult> {
       if (lists.down.length || lists.back.length) {
         // Telegram can deliver a message and still time out on our side: the
         // same list is not sent again for 15 minutes.
-        const key = JSON.stringify([lists.down.map(d => d.id), lists.back]);
+        const key = JSON.stringify([lists.down.map(d => [d.id, d.status, d.orderId]), lists.back]);
         const now = Date.now();
         if (lastProbeAlert && lastProbeAlert.key === key && now - lastProbeAlert.at < 15 * 60_000) { if (lists.stale.length) await markProbeAlerts([], lists.stale); return; }
         lastProbeAlert = { key, at: now };

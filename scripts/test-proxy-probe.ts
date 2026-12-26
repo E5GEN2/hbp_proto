@@ -8,7 +8,7 @@ import {
   PROBE_ALERT_FAILS, PROBE_ALERT_STATUSES, NO_ANSWER_WHERE,
 } from '../src/lib/probe-rules';
 import {
-  answerWait, answerCheckDue, resetStepsDone, resetQueueWhere, RESET_DONE, RESET_SETTLE_MS, RESET_ANSWER_LATE_MS,
+  answerWait, answerShown, answerCheckDue, resetStepsDone, resetQueueWhere, RESET_DONE, RESET_SETTLE_MS, RESET_ANSWER_LATE_MS,
   RESET_ANSWER_FAST_MS, RESET_ANSWER_SLOW_MS,
 } from '../src/lib/upstream/reset-rules';
 import { formatResetReminder } from '../src/lib/sweep-guard';
@@ -22,6 +22,7 @@ const eq = (name: string, got: unknown, want: unknown) => {
 // ── A fake SOCKS5 proxy server: login "user", password "pw" ────────────────
 type Mode = 'ok' | 'no-method' | 'tunnel-refused' | 'silent-auth' | 'silent-tunnel' | 'close-after-connect';
 let mode: Mode = 'ok';
+let silentPort = 0; // a target the proxy server never answers the tunnel request for
 const seen: { user: string; pass: string; host: string; port: number }[] = [];
 const exitHost = '127.0.0.1';
 const relay = net.createServer(c => {
@@ -46,7 +47,7 @@ const relay = net.createServer(c => {
       const hl = buf[4]; const host = buf.subarray(5, 5 + hl).toString(); const port = buf.readUInt16BE(5 + hl);
       buf = buf.subarray(7 + hl);
       seen.push({ user, pass: pw, host, port });
-      if (mode === 'silent-tunnel') { stage = 9; return; }
+      if (mode === 'silent-tunnel' || port === silentPort) { stage = 9; return; }
       if (mode === 'tunnel-refused') { c.end(Buffer.from([5, 4, 0, 1, 0, 0, 0, 0, 0, 0])); return; }
       if (mode === 'close-after-connect') { c.end(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); return; }
       stage = 9;
@@ -93,6 +94,8 @@ const listen = (s: net.Server) => new Promise<number>(r => s.listen(0, '127.0.0.
   const dead = net.createServer(c => c.destroy()); const dp = await listen(dead);
   process.env.PROBE_TARGETS = `http://127.0.0.1:${dp}/,http://127.0.0.1:${tp}/`;
   eq('first target down, second answers → success', kind(await probeProxy(P)), 'ok 203.0.113.7');
+  silentPort = dp; const t2 = Date.now(); const r2 = await probeProxy(P, 1500); silentPort = 0;
+  eq('tunnel to the first target gets no reply (one host dropped by the carrier) → the second target is tried and answers; time is of that attempt', [kind(r2), r2.ms < 500, Date.now() - t2 >= 850], ['ok 203.0.113.7', true, true]);
   const n = seen.length; await probeProxy({ ...P, password: 'old' });
   eq('a refused login is not tried against the second target', seen.length - n, 0);
   // Production ignores the override (it would call the real services): only the selection is checked here.
@@ -138,6 +141,7 @@ const listen = (s: net.Server) => new Promise<number>(r => s.listen(0, '127.0.0.
   eq('no IP-change time stored → the wait counts from the release', answerWait(row({ ipRotatedAt: null }), c0), 'waiting');
   eq('rows that only wait for an answer are not provider work', (resetQueueWhere(c0) as { upstreamResetStep: unknown }).upstreamResetStep, { lt: RESET_DONE });
   const rem = formatResetReminder([], [], ['PXY-7']);
+  eq('15 minutes in but no test of this wait was sent (restart): shown as waiting, not as "does not answer"', [answerShown(row(), c0 + RESET_ANSWER_LATE_MS), answerShown(row({ probeAt: new Date(c0 + 10_000) }), c0 + RESET_ANSWER_LATE_MS), answerShown(row({ probeAt: new Date(c0 + 60_000) }), c0 + RESET_ANSWER_LATE_MS), answerShown(row(), c0 + 1000)], ['waiting', 'waiting', 'late', 'settling']);
   eq('reminder for a proxy that does not answer: own headline, own line', [/out of sale after the credential reset/.test(rem), /does not answer a test request for 15 minutes/.test(rem), /needs a person/.test(rem)], [true, true, false]);
   eq('reminder with both kinds keeps the first headline', /needs a person/.test(formatResetReminder(['PXY-1'], [], ['PXY-7'])), true);
 

@@ -6,7 +6,7 @@ import { prisma } from '../prisma';
 import {
   xgodoRef, xgodoRotateUrl, nextResetStep, resetDoneData, resetDue, resetLeased, resetQueueWhere,
   RESET_COPY, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS, RESET_DONE, RESET_FAST_ATTEMPTS, xgodoLinkId,
-  resetStepsDone, answerWait, answerCheckDue, resetReturnsToPool } from './reset-rules';
+  resetStepsDone, answerWait, answerCheckDue, resetReturnsToPool, answerShown } from './reset-rules';
 import { probeProxy } from '../proxy-probe';
 import { probeColumns, probeFailText, mapPool } from '../probe-rules';
 import * as X from './xgodo';
@@ -272,8 +272,8 @@ export async function runResetAnswerChecks(budgetMs = 60_000): Promise<{ returne
   const returned = res.filter(o => o?.state === 'done').length;
   const left = (due.length ? await prisma.proxy.findMany({ where, select: sel, orderBy: { id: 'asc' }, take: 200 }) : rows).filter(resetReturnsToPool);
   const t = Date.now();
-  const late = left.filter(r => answerWait(r, t) === 'late').map(r => r.id).sort();
-  const waiting = left.filter(r => answerWait(r, t) !== 'late').map(r => r.id).sort();
+  const late = left.filter(r => answerShown(r, t) === 'late').map(r => r.id).sort();
+  const waiting = left.filter(r => answerShown(r, t) !== 'late').map(r => r.id).sort();
   answerWatch.on = waiting.length > 0;
   return { returned, waiting, late };
 }

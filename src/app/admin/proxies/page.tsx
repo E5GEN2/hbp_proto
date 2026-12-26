@@ -1,7 +1,7 @@
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { RunHealthCheckButton } from '@/components/admin/HealthCheckButtons';
 import { noAnswer, NO_ANSWER_LABEL, NO_ANSWER_WHERE } from '@/lib/probe-rules';
-import { answerWait, resetReturnsToPool, RESET_DONE, RESET_ANSWER_LATE_MS } from '@/lib/upstream/reset-rules';
+import { answerShown, resetReturnsToPool, RESET_DONE, RESET_ANSWER_LATE_MS } from '@/lib/upstream/reset-rules';
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
 import { notFound, redirect } from 'next/navigation';
@@ -188,7 +188,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
               modem: p.modem, trafficUsedMB: p.trafficUsedMB, uptime: p.uptime, status: p.status,
               registeredAt: p.registeredAt,
               resetPending: p.upstreamResetPending, resetFailed: p.upstreamResetPending && !!p.upstreamResetError,
-              resetAnswer: resetReturnsToPool(p) ? answerWait(p, nowMs) : 'none', noAnswer: noAnswer(p),
+              resetAnswer: resetReturnsToPool(p) ? answerShown(p, nowMs) : 'none', noAnswer: noAnswer(p),
               histReleasedAt: hist?.releasedAt ?? null,
               histReason: hist ? (hist.reason ?? 'RELEASED') : null,
             };

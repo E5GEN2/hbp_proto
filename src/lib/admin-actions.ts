@@ -241,7 +241,7 @@ export const runHealthCheckAllAction = guarded(async function runHealthCheckAllA
   if (wait) throw new Error(`A health check of all proxies ran a moment ago. Try again in ${wait} s.`);
   const r = await runProxyProbes('manual', { limit: 300, budgetMs: 40_000, concurrency: 8 });
   await prisma.log.create({ data: { actorId: actor.id, action: 'CRON.HEALTH_CHECK', objectType: 'SYSTEM', objectId: null,
-    detail: `Health check of ${r.checked} ${r.checked === 1 ? 'proxy' : 'proxies'} by ${actor.name ?? actor.id}: ${r.ok} answer · ${r.failed.length} no answer${r.failed.length ? ` (${r.failed.slice(0, 20).join(', ')}${r.failed.length > 20 ? '…' : ''})` : ''}${r.left ? ` · ${r.left} not checked (in a credential reset, or out of time)` : ''}` } }).catch(() => undefined);
+    detail: `Health check of ${r.checked} ${r.checked === 1 ? 'proxy' : 'proxies'} by ${actor.name ?? actor.id}: ${r.ok} answer · ${r.failed.length} no answer${r.failed.length ? ` (${r.failed.slice(0, 20).join(', ')}${r.failed.length > 20 ? '…' : ''})` : ''}${r.left ? ` · ${r.left} not checked (out of time, over the limit of one run, or changed during the check)` : ''}` } }).catch(() => undefined);
   revalidatePath('/admin', 'layout');
   return r;
 });

@@ -159,6 +159,15 @@ export function answerWait(p: AnswerRow, now: number): 'none' | 'settling' | 'wa
   return age < RESET_SETTLE_MS ? 'settling' : age < RESET_ANSWER_LATE_MS ? 'waiting' : 'late';
 }
 
+/** The wait as the operators are told about it: 'late' ("does not answer")
+ *  only when a test of THIS wait was really sent — after a restart or a long
+ *  queue a proxy can be 15 minutes in with no test yet; that is 'waiting'. */
+export function answerShown(p: AnswerRow & { probeAt: Date | null }, now: number): 'none' | 'settling' | 'waiting' | 'late' {
+  const state = answerWait(p, now);
+  if (state !== 'late') return state;
+  return p.probeAt && p.probeAt.getTime() >= answerWaitStart(p) + RESET_SETTLE_MS ? 'late' : 'waiting';
+}
+
 /** Is a test request due now? `probeAt` = the last test of this proxy, of any
  *  kind; one from before the wait does not count. */
 export function answerCheckDue(p: AnswerRow & { probeAt: Date | null }, now: number): boolean {

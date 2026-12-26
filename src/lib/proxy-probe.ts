@@ -101,6 +101,7 @@ async function attempt(p: { ip: string; port: number; username: string; password
   let sock: net.Socket | null = null;
   let top: net.Socket | tls.TLSSocket | null = null;
   let timer: NodeJS.Timeout | null = null;
+  let settled = false;
   try {
     return await new Promise<string>((resolve, reject) => {
       const left = deadline - Date.now();
@@ -112,6 +113,9 @@ async function attempt(p: { ip: string; port: number; username: string; password
         // is the address that is used.
         let addr = p.ip.trim();
         if (!net.isIP(addr)) addr = (await lookup(addr)).address;
+        // The timer may have ended this attempt during the lookup: a socket
+        // opened now would have no owner.
+        if (settled) throw new Stop('relay');
         if (process.env.NODE_ENV === 'production' && !publicAddress(addr)) throw new Stop('relay');
         const s = net.connect({ host: addr, port: p.port });
         sock = s;
@@ -153,6 +157,7 @@ async function attempt(p: { ip: string; port: number; username: string; password
       })().then(resolve, e => reject(e instanceof Stop ? (e.stage ? e : new Stop(e.fail, stage)) : new Stop(stage, stage)));
     });
   } finally {
+    settled = true;
     if (timer) clearTimeout(timer);
     (top as tls.TLSSocket | null)?.destroy();
     (sock as net.Socket | null)?.destroy();
@@ -178,10 +183,10 @@ export async function probeProxy(p: { ip: string; port: number; username: string
       const s = e instanceof Stop ? e : new Stop('relay', 'relay');
       fail = s.fail;
       // Another target can help only when the failure may be about the
-      // target: the tunnel to it was refused, or it gave no good answer.
-      // An unreachable server, a refused login or a tunnel request with no
-      // reply (phone offline) fail the same way for any target.
-      const targetSide = s.stage === 'target' || (s.stage === 'tunnel' && s.fail === 'tunnel');
+      // target: the tunnel to it was refused or got no reply (a carrier can
+      // drop one host silently), or it gave no good answer. An unreachable
+      // server or a refused login fail the same way for any target.
+      const targetSide = s.stage === 'target' || s.stage === 'tunnel';
       if (!targetSide || Date.now() >= deadline) break;
     }
   }

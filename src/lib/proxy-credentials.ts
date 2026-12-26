@@ -206,7 +206,9 @@ export async function changeClientLink(proxyId: string, userId: string): Promise
       const conn = (await X.listConnections()).find(c => c.connectionId === i.connectionId);
       if (conn?.deviceId) deviceId = conn.deviceId;
     } catch (e) {
-      noteFail(i, 'link');
+      // Only a clear refusal counts against the client's failure brake. No
+      // answer or a server error is the provider's outage, not a client's try.
+      if (e instanceof X.XgodoError && e.status >= 400 && e.status < 500) noteFail(i, 'link');
       if (e instanceof X.XgodoError && (e.status === 401 || e.status === 403)) tellOps(proxyId, 'token', 'Xgodo refused the account token on a client\'s rotation link change.');
       await log(userId, CRED_FAILED, proxyId, `Rotation link change: ${why(e)} · nothing changed`);
       throw new Error(CRED_COPY.provider);

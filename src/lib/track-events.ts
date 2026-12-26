@@ -52,6 +52,23 @@ export const TRACK_MAX_BATCH = 20;
 // carriers put many visitors behind one IP (CGNAT) — hence the headroom.
 export const TRACK_RATE_LIMIT = 300;          // events per IP per minute
 export const TRACK_RATE_WINDOW_MS = 60_000;
+// Site-wide cap, all IPs together. Real traffic is far below it (a busy
+// visitor sends about 40 events a minute); it bounds what a sender with
+// rotating IPs can write: 6 000 rows a minute at most.
+export const TRACK_GLOBAL_LIMIT = 6_000;
+
+/** A counter per fixed window. `take(n)` is all-or-nothing. */
+export class FixedWindow {
+  private start = 0;
+  private used = 0;
+  constructor(private readonly limit: number, private readonly windowMs: number) {}
+  take(n: number, now: number): boolean {
+    if (now - this.start >= this.windowMs) { this.start = now; this.used = 0; }
+    if (this.used + n > this.limit) return false;
+    this.used += n;
+    return true;
+  }
+}
 export const TRACK_RETENTION_DAYS = 180;
 export const TRACK_PURGE_BATCH = 20_000;      // rows deleted per sweep run
 export const SESSION_IDLE_MS = 30 * 60_000;
@@ -92,6 +109,11 @@ export function scrubText(raw: string, max = MAX_STR): string {
 }
 
 /** Allowlisted, scrubbed, size-capped props — or null when nothing is left. */
+/** No real prop is near this (the largest are money and seconds). A larger
+ *  number is dropped: sums over forged values must not overflow a report. */
+export const MAX_PROP_NUMBER = 1_000_000_000;
+export const MAX_SECTION_SECONDS = 86_400;
+
 export function sanitizeProps(raw: unknown): Record<string, string | number | boolean> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out: Record<string, string | number | boolean> = {};
@@ -100,7 +122,7 @@ export function sanitizeProps(raw: unknown): Record<string, string | number | bo
     if (n >= MAX_PROPS) break;
     if (!PROP_KEYS.has(k)) continue;
     if (typeof v === 'boolean') out[k] = v;
-    else if (typeof v === 'number') { if (Number.isFinite(v)) out[k] = Math.round(v * 100) / 100; else continue; }
+    else if (typeof v === 'number') { if (Number.isFinite(v) && Math.abs(v) <= MAX_PROP_NUMBER) out[k] = Math.round(v * 100) / 100; else continue; }
     else if (typeof v === 'string') { const s = scrubText(v); if (!s) continue; out[k] = s; }
     else continue;
     n++;
@@ -265,6 +287,16 @@ export function isSectionVisible(ratio: number, visibleHeight: number, viewportH
 }
 
 export const SCROLL_MARKS = [25, 50, 75, 100] as const;
+/** An event from the browser whose fields the reports rely on. A scroll event
+ *  must carry one of the four marks (the Analytics page groups by it); a
+ *  section-time event must carry seconds within one day (the page sums them). */
+export function validClientEvent(e: { name: string; props?: unknown }): boolean {
+  const p = e.props as { depth?: unknown; seconds?: unknown } | null | undefined;
+  if (e.name === 'scroll_depth') return typeof p?.depth === 'number' && (SCROLL_MARKS as readonly number[]).includes(p.depth);
+  // Time in view of a section: the report adds these up.
+  if (e.name === 'section_time') return typeof p?.seconds === 'number' && p.seconds >= 0 && p.seconds <= MAX_SECTION_SECONDS;
+  return true;
+}
 /** Scroll-depth marks newly reached (none on a page that barely scrolls). */
 export function newScrollMarks(scrollTop: number, viewportH: number, docH: number, done: ReadonlySet<number>): number[] {
   if (docH <= viewportH * 1.25 || docH <= 0) return [];

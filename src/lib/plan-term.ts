@@ -34,6 +34,11 @@ export function planTermMs(plan: TermPlan): number {
   return ms;
 }
 
+/** The term in whole hours for any plan (a trial: its hours; a day plan: days × 24). */
+export function planTermHours(plan: TermPlan): number {
+  return isPromoPlan(plan) ? (plan.termHours ?? 0) : plan.durationDays * 24;
+}
+
 /** "1 hour" / "3 hours" for a promo plan; the day label ("30 days") otherwise. */
 export function termLabel(plan: TermPlan): string {
   if (isPromoPlan(plan)) {

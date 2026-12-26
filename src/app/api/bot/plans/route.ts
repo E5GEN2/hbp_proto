@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { botAuthorized } from '@/lib/bot-api';
 import { planOpenToClients } from '@/lib/checkout-policy';
 import { isPromoPlan } from '@/lib/promo';
+import { planTermHours, termLabel } from '@/lib/plan-term';
 import { npEnabled, NP_COINS } from '@/lib/nowpayments';
 import { promoCoins, CRYPTO_MIN_USD } from '@/lib/np-coins';
 
@@ -25,7 +26,7 @@ export async function GET(req: Request) {
     plans: plans.filter(p => planOpenToClients(p, live)).map(p => {
       const price = Number(p.price), promo = isPromoPlan(p);
       return {
-        id: p.id, name: p.name, price, durationDays: p.durationDays, region: p.region, carrier: p.carrier,
+        id: p.id, name: p.name, price, durationDays: p.durationDays, termHours: planTermHours(p), term: termLabel(p), region: p.region, carrier: p.carrier,
         promo, free: Math.max(0, p.availableQuota - (used.get(p.id) ?? 0)), coins: coinsFor(price, promo),
       };
     }),

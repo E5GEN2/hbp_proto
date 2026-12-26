@@ -271,7 +271,10 @@ export async function sectionStats(r: AnalyticsRange, filter: string, limit = 40
     ),
     st AS (
       SELECT ev.props->>'section' AS section,
-        sum(CASE WHEN jsonb_typeof(ev.props->'seconds') = 'number' THEN (ev.props->>'seconds')::float ELSE 0 END) AS secs
+        -- Only seconds within one day are added (the comparison is on numeric,
+        -- which cannot overflow), so forged rows cannot fail or bend the sum.
+        sum(CASE WHEN jsonb_typeof(ev.props->'seconds') = 'number' AND (ev.props->'seconds')::numeric BETWEEN 0 AND 86400
+                 THEN (ev.props->>'seconds')::float ELSE 0 END) AS secs
       FROM ev JOIN per USING (person)
       WHERE ev.name = 'section_time' AND ${srcWhere(filter)}
       GROUP BY 1
@@ -326,7 +329,10 @@ export async function landingScroll(r: AnalyticsRange, filter: string): Promise<
     WITH ${evCte(r)}
     SELECT (ev.props->>'depth')::int AS depth, count(DISTINCT ev.person)::int AS people
     FROM ev JOIN per USING (person)
-    WHERE ev.name = 'scroll_depth' AND ev.path = '/' AND jsonb_typeof(ev.props->'depth') = 'number' AND ${srcWhere(filter)}
+    WHERE ev.name = 'scroll_depth' AND ev.path = '/'
+      -- Only the four real marks: the text is compared BEFORE the cast, so a
+      -- forged event with a fraction or a huge number cannot fail the query.
+      AND (ev.props->>'depth') IN ('25', '50', '75', '100') AND ${srcWhere(filter)}
     GROUP BY 1 ORDER BY 1`;
 }
 

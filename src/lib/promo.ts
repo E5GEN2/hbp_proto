@@ -58,6 +58,24 @@ export function promoUsedWhere(clientId: string, planId: string) {
   return { clientId, planId, NOT: { status: 'CANCELLED' as const, activatedAt: null } };
 }
 
+// ── When the banner leaves a client (owner decision 2026-12-26) ─────────────
+// The banner has no close button. A signed-in client stops seeing it when:
+//   1. the plan is switched off (promoBannerVisible), or
+//   2. the client used the trial (promoUsedWhere), or
+//   3. the client bought any other plan (promoOtherPlanWhere).
+// "Bought" = the order was paid: it reached provisioning or later. An order
+// that still waits for payment, or was cancelled before payment, is not a
+// purchase.
+const BOUGHT_STATUSES = ['PROVISIONING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'PENDING_RENEWAL'] as const;
+export function orderCountsAsBought(o: { status: string; activatedAt: Date | null }): boolean {
+  return o.activatedAt != null || (BOUGHT_STATUSES as readonly string[]).includes(o.status);
+}
+/** Prisma where-shape of orderCountsAsBought for one client's orders of every
+ *  plan except the promo plan. */
+export function promoOtherPlanWhere(clientId: string, promoPlanId: string) {
+  return { clientId, planId: { not: promoPlanId }, OR: [{ activatedAt: { not: null } }, { status: { in: [...BOUGHT_STATUSES] } }] };
+}
+
 export const PROMO_USED_COPY = 'This trial is limited to one per account, and it has already been used on this account. Choose a regular plan to continue.';
 export const PROMO_QTY_COPY = 'A trial is one proxy — the quantity cannot be changed.';
 
@@ -104,15 +122,11 @@ export const promoCheckoutPath = (planId: string) => `/checkout?plan=${encodeURI
 export const promoGuestHref = (planId: string, page: '/login' | '/register' = '/login') =>
   `${page}?return=${encodeURIComponent(promoCheckoutPath(planId))}`;
 
-/** localStorage key that remembers a dismissed banner. The VALUE is the plan
- *  id, so a new promo plan shows again. */
-export const PROMO_DISMISS_KEY = 'odatai.promo.dismissed';
-
 const escHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** The public-site rail (landing, Plans section under the cards). Markup only — styles are `.promo-rail*` in
- *  globals.css. The inline script hides a dismissed rail before first paint;
- *  the close button is wired in MarketingView. */
+ *  globals.css. No close button (owner decision 2026-12-26): the rail leaves
+ *  only when the offer does. */
 export function renderPromoRailHtml(p: ActivePromo): string {
   const id = escHtml(p.planId);
   return (
@@ -121,9 +135,7 @@ export function renderPromoRailHtml(p: ActivePromo): string {
     `<span class="promo-rail__text"><span class="promo-rail__long">${escHtml(p.text)}</span><span class="promo-rail__short">${escHtml(p.termLabel)}</span></span>` +
     `<b class="promo-rail__price">— ${escHtml(p.price)}</b>` +
     `<a class="promo-rail__cta" href="${escHtml(promoGuestHref(p.planId))}"><span class="promo-rail__long">Start trial</span><span class="promo-rail__short">Start</span> <span class="arr">→</span></a>` +
-    `<button type="button" class="promo-rail__close" aria-label="Dismiss the trial offer">×</button>` +
-    `</div>` +
-    `<script>try{if(localStorage.getItem(${JSON.stringify(PROMO_DISMISS_KEY)})===${JSON.stringify(p.planId).replace(/</g, '\\u003c')}){document.currentScript.previousElementSibling.hidden=true}}catch(e){}</script>`
+    `</div>`
   );
 }
 

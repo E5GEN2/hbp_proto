@@ -2999,7 +2999,7 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
   color: var(--pr-gold); white-space: nowrap;
 }
 .promo-rail__short { display: none; }
-.promo-rail__note { flex: none; font-size: 13px; font-weight: 500; letter-spacing: 0.02em; color: var(--pr-slate); }
+.promo-rail__note { flex: none; padding-right: 12px; font-size: 13px; font-weight: 500; letter-spacing: 0.02em; color: var(--pr-slate); }
 .promo-rail a.promo-rail__cta {
   flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   font-size: 13px; font-weight: 600; letter-spacing: 0.02em; line-height: 1;
@@ -3010,15 +3010,7 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 .promo-rail a.promo-rail__cta:hover { background: var(--pr-gold-hover); color: #fff; }
 .promo-rail__cta .arr { transition: transform .2s var(--pr-ease); }
 .promo-rail__cta:hover .arr { transform: translateX(3px); }
-.promo-rail .promo-rail__close {
-  flex: none; width: 32px; height: 32px; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: none; border: 0; border-radius: 50%;
-  color: var(--pr-slate); font: 400 20px/1 "Source Sans 3", system-ui, sans-serif; cursor: pointer;
-  transition: color .2s var(--pr-ease), background-color .2s var(--pr-ease);
-}
-.promo-rail .promo-rail__close:hover { color: var(--pr-bg); background: rgba(255,255,255,.08); }
-.promo-rail__cta:focus-visible, .promo-rail__close:focus-visible { outline: 2px solid var(--pr-gold); outline-offset: 2px; }
+.promo-rail__cta:focus-visible { outline: 2px solid var(--pr-gold); outline-offset: 2px; }
 /* Landing, Plans section: full width of the card grid, one card gap below it
    (.mkt #plans .plans { gap: 14px }). Above the decorative grid fragment. */
 .promo-rail--plans { max-width: none; margin: 14px 0 0; position: relative; z-index: 1; }
@@ -3032,10 +3024,9 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
   .promo-rail__short { display: inline; }
   .promo-rail a.promo-rail__cta { padding: 8px 14px; }
   .promo-rail__price { margin-left: -6px; }
-  .promo-rail .promo-rail__close { width: 36px; height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .promo-rail__cta, .promo-rail__cta .arr, .promo-rail__close { transition: none; }
+  .promo-rail__cta, .promo-rail__cta .arr { transition: none; }
 }
 
 /* Client portal bar — portal tokens only */
@@ -3051,15 +3042,6 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 .theme-client .promo-bar__price { flex: none; margin-left: -6px; font-weight: 650; color: var(--accent-text); white-space: nowrap; }
 .theme-client .promo-bar__gap { flex: 1 1 0; }
 .theme-client .promo-bar .btn { flex: none; }
-.theme-client .promo-bar__close {
-  flex: none; width: 28px; height: 28px; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: none; border: 0; border-radius: 6px;
-  color: var(--muted); font: 400 18px/1 var(--font-sans); cursor: pointer;
-}
-.theme-client .promo-bar__close:hover { color: var(--text); background: var(--bg-hover); }
-.theme-client .promo-bar__close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 768px) {
-  .theme-client .promo-bar { padding: 8px 8px 8px 16px; gap: 8px; }
-  .theme-client .promo-bar__close { width: 36px; height: 36px; }
+  .theme-client .promo-bar { padding: 8px 16px; gap: 8px; }
 }

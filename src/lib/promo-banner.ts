@@ -2,7 +2,7 @@
 // Server-only: reads the active promo plan. Pure rules live in lib/promo.ts.
 import { prisma } from './prisma';
 import { allocatedByPlan } from './plan-availability';
-import { promoBannerVisible, promoHeadlineText, promoUsedWhere, type ActivePromo } from './promo';
+import { promoBannerVisible, promoHeadlineText, promoUsedWhere, promoOtherPlanWhere, type ActivePromo } from './promo';
 import { termLabel } from './plan-term';
 import { money } from './money';
 
@@ -30,15 +30,19 @@ export async function getActivePromo(): Promise<ActivePromo | null> {
 }
 
 /** The banner for ONE signed-in client: null once the client has used the
- *  trial (same rule as the purchase check — lib/promo.ts promoUsedWhere). */
+ *  trial (same rule as the purchase check — lib/promo.ts promoUsedWhere) or
+ *  has bought any other plan (promoOtherPlanWhere). */
 export async function getPromoForClient(clientId: string): Promise<ActivePromo | null> {
   const promo = await getActivePromo();
   if (!promo) return null;
   try {
-    const used = await prisma.order.findFirst({ where: promoUsedWhere(clientId, promo.planId), select: { id: true } });
-    return used ? null : promo;
+    const gone = await prisma.order.findFirst({
+      where: { OR: [promoUsedWhere(clientId, promo.planId), promoOtherPlanWhere(clientId, promo.planId)] },
+      select: { id: true },
+    });
+    return gone ? null : promo;
   } catch (err) {
-    console.error('[promo-banner] used-check failed', err);
+    console.error('[promo-banner] client check failed', err);
     return null;
   }
 }

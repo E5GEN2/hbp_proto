@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { promoCheckoutPath, PROMO_PHONE_SVG, type ActivePromo } from '@/lib/promo';
+import { acquisitionFromLink } from '@/lib/acquisition';
 import { startPromoMotion } from '@/lib/promo-motion';
 
 // The banner has no close button (owner decision 2026-12-26). It leaves when
@@ -39,6 +40,9 @@ export function AuthPromoRail({ promo, motionSec = 0 }: { promo: ActivePromo; mo
   if (pathname !== '/login' && pathname !== '/register') return null;
   const target = promoCheckoutPath(promo.planId);
   const alreadyTargeted = params.get('return') === target;
+  // The link replaces ?return= only: where the visitor came from stays on it.
+  const src = acquisitionFromLink(params.get('src'), params.get('return'));
+  const keep = `${params.get('from') === 'site' ? '&from=site' : ''}${src ? `&src=${src}` : ''}`;
   return (
       <div ref={box} className="promo-rail promo-rail--auth" data-promo-rail={promo.planId} data-promo-motion={motionSec > 0 ? motionSec : undefined} role="region" aria-label="Trial offer">
         <span className="promo-rail__tag">Trial</span>
@@ -52,7 +56,7 @@ export function AuthPromoRail({ promo, motionSec = 0 }: { promo: ActivePromo; mo
               <span className="promo-rail__long">{pathname === '/login' ? 'Sign in to start' : 'Create an account to start'}</span>
               <span className="promo-rail__short">{pathname === '/login' ? 'Sign in below' : 'Sign up below'}</span>
             </span>
-          : <Link className="promo-rail__cta" href={`${pathname}?return=${encodeURIComponent(target)}`}>
+          : <Link className="promo-rail__cta" href={`${pathname}?return=${encodeURIComponent(target)}${keep}`}>
               <span className="promo-rail__long">Start trial</span><span className="promo-rail__short">Start</span> <span className="arr">→</span>
             </Link>}
       </div>

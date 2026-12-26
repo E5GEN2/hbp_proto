@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { botAuthorized, botEmail } from '@/lib/bot-api';
+import { planTermHours, termLabel } from '@/lib/plan-term';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,7 +17,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const order = user && await prisma.order.findUnique({
     where: { id },
     include: {
-      plan: { select: { name: true, durationDays: true, region: true, carrier: true } },
+      plan: { select: { name: true, durationDays: true, termHours: true, promo: true, region: true, carrier: true } },
       payments: { orderBy: { createdAt: 'desc' }, take: 1 },
       assignments: { where: { releasedAt: null }, include: { proxy: true } },
     },
@@ -26,7 +27,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const live = order.status === 'ACTIVE';
   return NextResponse.json({
     orderId: order.id, status: order.status, paymentStatus: order.paymentStatus,
-    amount: Number(order.amount), qty: order.qty, plan: order.plan,
+    amount: Number(order.amount), qty: order.qty,
+    // A trial has durationDays 0: its length is in hours (termHours) and in words (term).
+    plan: { name: order.plan.name, durationDays: order.plan.durationDays, termHours: planTermHours(order.plan), term: termLabel(order.plan), region: order.plan.region, carrier: order.plan.carrier },
     expiresAt: order.expiresAt ? order.expiresAt.getTime() : null,
     payment: p ? {
       paymentId: p.id, status: p.status, npStatus: p.npStatus, payCurrency: p.payCurrency,

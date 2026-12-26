@@ -30,20 +30,33 @@ export async function botClient(input: { telegramId: string; name: string; usern
   const email = botEmail(input.telegramId);
   const found = await prisma.user.findUnique({ where: { email } });
   if (found) return found;
-  const id = await nextUserId();
   const name = (input.name || '').trim().slice(0, 80) || `Telegram ${input.telegramId}`;
   const passwordHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10); // no password sign-in
-  const user = await prisma.user.create({
-    data: {
-      id, name, email, passwordHash, role: 'CLIENT', balance: 0,
-      emailVerifiedAt: new Date(),
-      telegram: input.username ? `@${input.username.replace(/^@/, '')}` : input.telegramId,
-      acquisition: acquisitionTag(input.src ?? undefined) ?? 'telegram-bot',
-    },
-  });
-  await prisma.paymentMethod.create({
-    data: { id: `pm_balance_${id.toLowerCase()}`, userId: id, kind: 'BALANCE', brand: 'Account balance', locked: true },
-  });
+  let user, id = '';
+  for (let attempt = 0; ; attempt++) {
+    id = await nextUserId();
+    try {
+      // The account and its balance method are created together, so a request
+      // that loses the race below never leaves an account without the method.
+      user = await prisma.user.create({
+        data: {
+          id, name, email, passwordHash, role: 'CLIENT', balance: 0,
+          emailVerifiedAt: new Date(),
+          telegram: input.username ? `@${input.username.replace(/^@/, '')}` : input.telegramId,
+          acquisition: acquisitionTag(input.src ?? undefined) ?? 'telegram-bot',
+          paymentMethods: { create: { id: `pm_balance_${id.toLowerCase()}`, kind: 'BALANCE', brand: 'Account balance', locked: true } },
+        },
+      });
+      break;
+    } catch (e) {
+      if ((e as { code?: string })?.code !== 'P2002' || attempt >= 3) throw e;
+      // Two first requests of one Telegram user at the same moment: the other
+      // one created the account (unique email). Use it instead of failing.
+      // No account under this email: the conflict was the id — take the next.
+      const other = await prisma.user.findUnique({ where: { email } });
+      if (other) return other;
+    }
+  }
   await prisma.log.create({
     data: { actorId: id, action: 'AUTH.REGISTER', objectType: 'AUTH', objectId: id, detail: `Account created by the Telegram bot for Telegram user ${input.telegramId}` },
   }).catch(() => {});

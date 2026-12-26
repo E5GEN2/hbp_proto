@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { botAuthorized, botClient } from '@/lib/bot-api';
 import { placeOrderForUser } from '@/lib/checkout-place';
 import { clientCancelNewOrder } from '@/lib/transitions';
-import { transferDetected } from '@/lib/crypto-window';
+import { repeatOrderAction, deadTrialOrder } from '@/lib/bot-order-rules';
 import { npCoin } from '@/lib/nowpayments';
 import { cryptoAmountAllowed, cryptoMinCopy } from '@/lib/np-coins';
 import { isPromoPlan } from '@/lib/promo';
@@ -47,17 +47,36 @@ export async function POST(req: Request) {
   let res = await placeOrderForUser(user.id, body);
   if (res.status === 409) {
     const j = await res.clone().json().catch(() => ({} as any));
-    // One unpaid order per plan: the buyer asked again (new coin, or the old
-    // charge expired). Keep a charge money is already moving to; otherwise
-    // cancel the stale order and place a fresh one.
     if (j?.orderId && !j?.promoUsed) {
-      const pay = await prisma.payment.findFirst({ where: { orderId: j.orderId, status: 'AWAITING' }, orderBy: { createdAt: 'desc' } });
-      if (pay && transferDetected(pay.npStatus)) {
-        return NextResponse.json({ ok: true, orderId: j.orderId, resumed: true, payment: panel(pay) });
+      // One unpaid order per plan, and the buyer asked again. The charge that
+      // exists is answered again whenever it can still be paid: its address
+      // is the one the buyer already has, so coins sent to it (and not yet
+      // reported by the processor) land on a live order. It is replaced only
+      // when it is dead, or the buyer asked for another coin or quantity.
+      const [order, pay] = await Promise.all([
+        prisma.order.findUnique({ where: { id: j.orderId }, select: { qty: true, clientId: true } }),
+        prisma.payment.findFirst({ where: { orderId: j.orderId, status: 'AWAITING' }, orderBy: { createdAt: 'desc' } }),
+      ]);
+      if (order && order.clientId === user.id && repeatOrderAction(pay, order, { coin: b.coin, qty: b.qty }, new Date()) === 'resume') {
+        return NextResponse.json({ ok: true, orderId: j.orderId, resumed: true, payment: panel(pay!), userId: user.id });
       }
       try { await clientCancelNewOrder({ orderId: j.orderId, clientId: user.id }); }
       catch (e: any) { return NextResponse.json({ error: e?.message ?? 'Could not replace the unpaid order.' }, { status: 409 }); }
       res = await placeOrderForUser(user.id, body);
+    } else if (j?.orderId && j?.promoUsed) {
+      // "Trial already used" for an order that never started and that no
+      // money can be on (its charge failed or expired): cleared, so the buyer
+      // is not locked out until the sweep cancels it.
+      const order = await prisma.order.findUnique({
+        where: { id: j.orderId },
+        select: { clientId: true, status: true, activatedAt: true, payments: { select: { status: true, npStatus: true } } },
+      });
+      if (order && order.clientId === user.id && deadTrialOrder(order)) {
+        try {
+          await clientCancelNewOrder({ orderId: j.orderId, clientId: user.id });
+          res = await placeOrderForUser(user.id, body);
+        } catch { /* keep the first answer */ }
+      }
     }
   }
   const out = await res.json().catch(() => ({}));
@@ -66,7 +85,10 @@ export async function POST(req: Request) {
 
 function panel(p: { id: string; payCurrency: string | null; payAmount: any; payAddress: string | null; payinExtraId: string | null; payExpiresAt: Date | null }) {
   return {
-    paymentId: p.id, payCurrency: p.payCurrency, payAmount: p.payAmount == null ? null : Number(p.payAmount),
+    paymentId: p.id, payCurrency: p.payCurrency,
+    // The exact decimal text, as the first answer gives it (never a rounded
+    // number or exponent form): the buyer copies this amount.
+    payAmount: p.payAmount == null ? null : (typeof p.payAmount?.toFixed === 'function' ? p.payAmount.toFixed() : String(p.payAmount)),
     payAddress: p.payAddress, payinExtraId: p.payinExtraId, payExpiresAt: p.payExpiresAt ? p.payExpiresAt.getTime() : null,
   };
 }

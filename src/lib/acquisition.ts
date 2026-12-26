@@ -10,3 +10,14 @@ export function acquisitionTag(raw: unknown): string | null {
   const t = raw.trim();
   return TAG.test(t) ? t.toLowerCase() : null;
 }
+
+/** The tag of a sign-in / sign-up link: its own ?src=, or the one inside the
+ *  ?return= address (an ad link that points at the checkout carries it there:
+ *  /register?return=%2Fcheckout%3Fplan%3D…%26src%3Dtg). */
+export function acquisitionFromLink(src: unknown, ret: unknown): string | null {
+  const own = acquisitionTag(src);
+  if (own || typeof ret !== 'string') return own;
+  const q = ret.indexOf('?');
+  if (q < 0) return null;
+  try { return acquisitionTag(new URLSearchParams(ret.slice(q + 1).split('#')[0]).get('src')); } catch { return null; }
+}

@@ -4,7 +4,7 @@ import { clientIp, hitRateLimit } from '@/lib/rate-limit';
 import { insertTrackRows, type TrackRow } from '@/lib/track';
 import {
   ATTRIBUTION_COOKIE, ATTRIBUTION_TTL_DAYS, SESSION_COOKIE, SESSION_IDLE_MS, VISITOR_COOKIE,
-  TRACK_MAX_BATCH, TRACK_MAX_BODY_BYTES, TRACK_RATE_LIMIT, TRACK_RATE_WINDOW_MS,
+  TRACK_MAX_BATCH, TRACK_MAX_BODY_BYTES, TRACK_RATE_LIMIT, TRACK_RATE_WINDOW_MS, TRACK_GLOBAL_LIMIT, FixedWindow, validClientEvent,
   attributionFromUrl, countryFromHeaders, decodeAttribution, deviceClass, encodeAttribution,
   hasAttribution, isBotUa, isClientEvent, isTrackId, newTrackId, normalizePath, normalizeReferrer, sanitizeProps,
 } from '@/lib/track-events';
@@ -19,6 +19,9 @@ const VISITOR_MAX_AGE = 400 * 86_400; // the browser cap for a cookie's lifetime
 // (set here, httpOnly) and the signed-in user, and stores them. Always answers
 // 204 for anything it chooses not to store, so the page never sees an error
 // and a probe learns nothing.
+// All visitors together, per minute (process memory: one server instance).
+const siteWindow = new FixedWindow(TRACK_GLOBAL_LIMIT, TRACK_RATE_WINDOW_MS);
+
 export async function POST(req: Request) {
   const noContent = () => new NextResponse(null, { status: 204 });
 
@@ -51,7 +54,7 @@ export async function POST(req: Request) {
   if (!Array.isArray(raw) || raw.length === 0) return NextResponse.json({ error: 'No events' }, { status: 400 });
   const events = raw.slice(0, TRACK_MAX_BATCH).filter(
     (e): e is { name: string; url?: unknown; ref?: unknown; props?: unknown; t?: unknown } =>
-      !!e && typeof e === 'object' && isClientEvent((e as { name?: unknown }).name),
+      !!e && typeof e === 'object' && isClientEvent((e as { name?: unknown }).name) && validClientEvent(e as { name: string; props?: unknown }),
   );
   if (!events.length) return noContent();
 
@@ -73,6 +76,14 @@ export async function POST(req: Request) {
       userId = typeof token.id === 'string' ? token.id : null;
     }
   } catch { /* anonymous */ }
+
+  // Site-wide cap, all senders together. It is taken AFTER the per-IP cap and
+  // the admin drop, so one address can use at most its own 300 of these slots
+  // a minute and cannot switch tracking off for the other visitors. It bounds
+  // senders that change their address on every request, which the per-IP cap
+  // does not see. Over the cap the events are dropped silently (204), like
+  // any other event the collector does not keep.
+  if (!siteWindow.take(events.length, Date.now())) return noContent();
 
   const cookieHeader = req.headers.get('cookie') ?? '';
   const readCookie = (n: string) => {

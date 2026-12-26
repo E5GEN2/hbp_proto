@@ -176,6 +176,11 @@ export async function clearWhitelistsNow(proxies: { id: string; username: string
   }
 }
 
+/** Sweep step limits: the provider calls of one run together, and how many
+ *  proxies in a row without an answer mean "the provider is down: stop". */
+export const WHITELIST_SYNC_BUDGET_MS = 45_000;
+export const WHITELIST_SYNC_MAX_FAILS = 2;
+
 export type WhitelistSync = { checked: number; fixed: string[]; cleared: string[]; failed: string[]; waiting: number };
 
 /** Sweep step. Makes the provider's lists equal to the portal's rows:
@@ -188,7 +193,7 @@ export type WhitelistSync = { checked: number; fixed: string[]; cleared: string[
  *  Every proxy with an Xgodo login is covered, whatever its rotation link.
  *  One cheap read (the connection list carries each list's size); a list is
  *  read only where the size differs or is not reported. Never throws. */
-export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: number; now?: Date } = {}): Promise<WhitelistSync> {
+export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: number; now?: Date; budgetMs?: number } = {}): Promise<WhitelistSync> {
   const out: WhitelistSync = { checked: 0, fixed: [], cleared: [], failed: [], waiting: 0 };
   if (!X.xgodoConfigured()) return out;
   const now = opts.now ?? new Date();
@@ -225,6 +230,12 @@ export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: 
   const start = Math.floor(now.getTime() / 300_000) % all.length;
   const rows = [...all.slice(start), ...all.slice(0, start)];
   let fixes = opts.maxFixes ?? 10, reads = opts.maxReads ?? 40;
+  // One time limit for the provider calls of this step, and a stop when the
+  // provider stops answering: every call may wait for its own time-out, and
+  // without a limit a slow provider would hold the sweep past its next run.
+  // What is left waits for the next run (the start point moves, see above).
+  const until = Date.now() + (opts.budgetMs ?? WHITELIST_SYNC_BUDGET_MS);
+  let failsInRow = 0;
   for (const p of rows) {
     if (!sizes.has(p.username)) continue; // the provider does not know the connection: nothing is listed there
     out.checked++;
@@ -232,10 +243,12 @@ export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: 
     const want = wanted(p);
     const size = sizes.get(p.username);
     if (size !== undefined && size === want.length) continue;
-    if (reads <= 0 || fixes <= 0) { out.waiting++; continue; }
+    if (reads <= 0 || fixes <= 0 || failsInRow >= WHITELIST_SYNC_MAX_FAILS || Date.now() > until) { out.waiting++; continue; }
     reads--;
     try {
-      const d = whitelistDiff(want, await X.listWhitelist(p.username));
+      const listed = await X.listWhitelist(p.username);
+      failsInRow = 0; // the provider answers
+      const d = whitelistDiff(want, listed);
       if (d.add.length + d.remove.length === 0) continue;
       // The state is read again right before the writes: the client may have
       // changed the list, or the proxy may have changed hands, meanwhile.
@@ -248,7 +261,13 @@ export async function reconcileWhitelists(opts: { maxFixes?: number; maxReads?: 
       await log(null, 'PROXY.WHITELIST_SYNC', p.id, holder(p)
         ? `The list at Xgodo did not match the portal's: ${d.add.length} added, ${d.remove.length} removed`
         : `A proxy that is not rented had ${d.remove.length} whitelist ${d.remove.length === 1 ? 'entry' : 'entries'} at Xgodo: removed`);
-    } catch { out.failed.push(p.id); }
+    } catch (e) {
+      out.failed.push(p.id);
+      // A refusal for one proxy (4xx) is that proxy's problem. No answer, a
+      // server error or a rate limit is the provider's: two in a row end the run.
+      const down = !(e instanceof X.XgodoError) || e.status === 0 || e.status >= 500 || e.status === 429;
+      failsInRow = down ? failsInRow + 1 : 0;
+    }
   }
   return out;
 }

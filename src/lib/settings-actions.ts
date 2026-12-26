@@ -1,5 +1,7 @@
 'use server';
 
+import { NOTIFY_KEY, OPS_ALERTS, CLIENT_EMAILS, isOpsAlertKind, isEmailKind, notifyLocked, writeNotifyState } from './notify-rules';
+import { clearNotifyCache } from './notify-switches';
 import { guarded } from './action-guard';
 
 import { revalidatePath } from 'next/cache';
@@ -56,6 +58,36 @@ export const setSystemFlagAction = guarded(async function setSystemFlagAction(ke
       },
     }),
   ]);
+  bust();
+  return { ok: true };
+});
+
+/* ─── NOTIFICATIONS ────────────────────────────────────────────────── */
+
+// One operator alert or one kind of client e-mail, on or off. The row is
+// locked for the read-change-write, so two admins who flip two switches at
+// the same moment both keep their change.
+export const setNotificationSwitchAction = guarded(async function setNotificationSwitchAction(group: string, kind: string, value: boolean) {
+  const actor = await getAdminActor();
+  if (group !== 'ops' && group !== 'email') throw new Error('Unknown setting');
+  const def = group === 'ops' ? (isOpsAlertKind(kind) ? OPS_ALERTS[kind] : null) : (isEmailKind(kind) ? CLIENT_EMAILS[kind] : null);
+  if (!def) throw new Error('Unknown setting');
+  if (typeof value !== 'boolean') throw new Error('This setting is on or off');
+  const locked = notifyLocked(group, kind);
+  if (locked) throw new Error(locked);
+  await prisma.$transaction(async tx => {
+    await tx.systemSetting.upsert({ where: { key: NOTIFY_KEY }, update: {}, create: { key: NOTIFY_KEY, value: { ops: {}, email: {} } } });
+    await tx.$queryRaw`SELECT "key" FROM "system_settings" WHERE "key" = ${NOTIFY_KEY} FOR UPDATE`;
+    const row = await tx.systemSetting.findUnique({ where: { key: NOTIFY_KEY } });
+    await tx.systemSetting.update({ where: { key: NOTIFY_KEY }, data: { value: writeNotifyState(row?.value, group, kind, value) } });
+    await tx.log.create({
+      data: {
+        actorId: actor.id, action: 'FLAG.UPDATE', objectType: 'SYSTEM', objectId: `${NOTIFY_KEY}.${group}.${kind}`,
+        detail: `${group === 'ops' ? 'Operator alert' : 'Client e-mail'} "${def.label}": ${value ? 'ON' : 'OFF'}`,
+      },
+    });
+  });
+  clearNotifyCache();
   bust();
   return { ok: true };
 });

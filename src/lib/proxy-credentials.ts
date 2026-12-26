@@ -30,7 +30,7 @@ const tellOps = (proxyId: string, subject: string, text: string) => {
   const key = `cred:ops:${proxyId}:${subject}`;
   if (peekRateLimit(key, 1, OPS_WINDOW_MS)) return;
   // Counted only when the message was delivered: a failed send is tried again.
-  void sendAdminTelegram(`⚠️ ${proxyId}: ${text}`).then(ok => { if (ok) recordHit(key, OPS_WINDOW_MS); }).catch(() => undefined);
+  void sendAdminTelegram(`⚠️ ${proxyId}: ${text}`, 'credentials').then(ok => { if (ok) recordHit(key, OPS_WINDOW_MS); }).catch(() => undefined);
 };
 const OPS_WINDOW_MS = 6 * 60 * 60_000;
 /** Failed changes are not counted by the daily limit. This brake stops a

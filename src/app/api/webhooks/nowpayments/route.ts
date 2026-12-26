@@ -43,7 +43,7 @@ async function alertAdminAttention(paymentId: string, reason: string, amt: Amoun
       expected: `${amt?.pay_amount ?? '?'} ${cur}`.trim(),
       orderRef: p.orderId ?? 'balance top-up',
       adminUrl: appUrl(`/admin/payments/${paymentId}`),
-    }));
+    }), 'crypto');
   } catch (e) {
     console.warn(`[nowpayments] admin attention alert failed for ${paymentId}`, e);
   }
@@ -66,7 +66,7 @@ async function noteIpn(kind: 'suspicious' | 'stale', paymentId: string, ipnStatu
     console.warn(`[nowpayments] ${action} for ${paymentId} suppressed (>${NOTE_ROWS_PER_HOUR}/h): ${detail}`);
   }
   if (kind === 'suspicious' && hitRateLimit(`ipn-ping:${paymentId}`, 1, HOUR_MS) === 0) {
-    await sendAdminTelegram(adminIpnMismatchAlert({ paymentId, ipnStatus, apiStatus, adminUrl: appUrl(`/admin/payments/${paymentId}`) }));
+    await sendAdminTelegram(adminIpnMismatchAlert({ paymentId, ipnStatus, apiStatus, adminUrl: appUrl(`/admin/payments/${paymentId}`) }), 'crypto');
   }
 }
 

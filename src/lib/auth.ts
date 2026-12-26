@@ -110,7 +110,7 @@ const HOUR_MS = 3_600_000;
 function sendMeterAlert(meter: BurstMeter, kind: 'login_failed' | 'accounts_throttled', count: number, window: string) {
   const now = Date.now();
   if (!meter.hit(now)) return;
-  void sendAdminTelegram(adminBurstAlert({ kind, count: count || meter.count, window, adminUrl: AUTH_LOG_URL() }))
+  void sendAdminTelegram(adminBurstAlert({ kind, count: count || meter.count, window, adminUrl: AUTH_LOG_URL() }), 'authAbuse')
     .then(ok => { if (!ok) meter.undelivered(now); }).catch(() => {});
 }
 
@@ -142,7 +142,7 @@ function noteThrottled(user: { id: string; name: string; role: string }, ip: str
   if (isAdminRole(user.role as UserRole) || hitRateLimit('login:acct-alerts', THROTTLE_ALERTS_PER_HOUR, HOUR_MS) === 0) {
     void sendAdminTelegram(adminLoginThrottleAlert({
       userId: user.id, name: user.name, role: user.role, ip, why: throttleWhy(tier), adminUrl: AUTH_LOG_URL(),
-    })).catch(() => {});
+    }), 'authAbuse').catch(() => {});
   } else {
     sendMeterAlert(throttledAccounts, 'accounts_throttled', THROTTLE_ALERTS_PER_HOUR, '1 hour');
   }
@@ -273,7 +273,7 @@ export const authOptions: NextAuthOptions = {
           // review. Fire-and-forget — a Telegram outage never delays a sign-in.
           void sendAdminTelegram(adminSignInAlert({
             userId: user.id, name: user.name, role: user.role, ip, ua, adminUrl: appUrl('/admin/logs?type=auth'),
-          })).catch(() => {});
+          }), 'adminSignIn').catch(() => {});
         }
         return {
           id: user.id,

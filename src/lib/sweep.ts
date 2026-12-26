@@ -864,7 +864,7 @@ export async function runSweep(): Promise<SweepResult> {
       upstreamResets += a.returned;
       const waiting = [...r.manual, ...r.noToken, ...a.late];
       if (waiting.length === 0) lastResetReminder = null;
-      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken, a.late))) {
+      else if (shouldRemindResets(lastResetReminder, waiting, Date.now()) && await sendAdminTelegram(formatResetReminder(r.manual, r.noToken, a.late), 'resetWaiting')) {
         lastResetReminder = { ids: waiting, at: Date.now() };
       }
     });
@@ -885,7 +885,7 @@ export async function runSweep(): Promise<SweepResult> {
         const now = Date.now();
         if (lastProbeAlert && lastProbeAlert.key === key && now - lastProbeAlert.at < 15 * 60_000) { if (lists.stale.length) await markProbeAlerts([], lists.stale); return; }
         lastProbeAlert = { key, at: now };
-        if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back))) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
+        if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back), 'proxyHealth')) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
       } else if (lists.stale.length) await markProbeAlerts([], lists.stale);
     });
 
@@ -927,7 +927,7 @@ export async function runSweep(): Promise<SweepResult> {
       // The throttle is armed only by a DELIVERED message (sendAdminTelegram
       // never throws; it returns false on a timeout / 4xx / missing chat id):
       // a lost send must not silence the alert for the next hour.
-      if (shouldAlert(lastErrorAlert, signature, Date.now()) && await sendAdminTelegram(formatSweepAlert(errors))) {
+      if (shouldAlert(lastErrorAlert, signature, Date.now()) && await sendAdminTelegram(formatSweepAlert(errors), 'sweepErrors')) {
         lastErrorAlert = { signature, at: Date.now() };
       }
     }

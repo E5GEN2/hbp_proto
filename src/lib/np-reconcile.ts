@@ -366,7 +366,7 @@ async function alertAttention(
       expected: `${np.pay_amount ?? '?'} ${cur}`.trim(),
       orderRef: p.orderId ?? 'balance top-up',
       adminUrl: appUrl(`/admin/payments/${p.id}`),
-    }));
+    }), 'crypto');
   } catch (e) {
     console.warn(`[np-reconcile] attention alert failed for ${p.id}`, e);
   }

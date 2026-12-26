@@ -22,7 +22,7 @@ export function xgodoConfigured(): boolean {
   return !!process.env.XGODO_API_TOKEN;
 }
 
-async function call<T>(path: string, body: Record<string, unknown>, opts: { voidAnswer?: boolean } = {}): Promise<T> {
+async function call<T>(path: string, body: Record<string, unknown>, opts: { voidAnswer?: boolean; timeoutMs?: number } = {}): Promise<T> {
   const token = process.env.XGODO_API_TOKEN;
   if (!token) throw new XgodoError('XGODO_API_TOKEN is not set', 0, true);
   let res: Response;
@@ -31,7 +31,7 @@ async function call<T>(path: string, body: Record<string, unknown>, opts: { void
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
       cache: 'no-store',
     });
   } catch (e) {
@@ -98,6 +98,17 @@ export async function deviceStatus(deviceId: string): Promise<{ name: string | n
   const d = (json.devices as Record<string, unknown>[]).find(x => x && x.remote_device_id === deviceId);
   if (!d) return null;
   return { name: typeof d.name === 'string' ? d.name.slice(0, 60) : null, online: d.online === true, agentConnected: d.agent_connected === true };
+}
+
+/** Traffic of ONE phone, one row per UTC day (the raw rows; parsed by
+ *  parseTrafficRows). Always for one phone: without `deviceId` the provider
+ *  runs one query per phone of the account, which took minutes and ended in
+ *  HTTP 502 (measured 2026-12-26). 30 days of one phone take about 17 s, two
+ *  days under 1 s — so the caller chooses the time limit. The rows are the
+ *  phone's total: the provider does not split them by connection. */
+export async function deviceBandwidth(deviceId: string, from: Date, to: Date, timeoutMs: number): Promise<unknown> {
+  const j = await call<{ rows?: unknown }>('/devices/proxy-bandwidth', { deviceId, from: from.toISOString(), to: to.toISOString(), groupBy: 'day' }, { timeoutMs });
+  return j.rows;
 }
 
 /** New password, chosen by Xgodo. Open sessions keep the old one until they

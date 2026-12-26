@@ -45,6 +45,9 @@ export function trafficDue(p: TrafficState, now: number): 'backfill' | 'refresh'
   // The last attempt failed (or is still running): wait before the next one.
   if (tried > good && now - tried < TRAFFIC_RETRY_MS) return null;
   if (!p.trafficBackfilledAt) return 'backfill';
+  // The last good read is older than the days a short read covers: days in
+  // between would stay half-read or missing, so the whole window is read again.
+  if (utcDay(new Date(good)).getTime() < utcDay(new Date(now)).getTime() - TRAFFIC_REFRESH_BACK_DAYS * DAY_MS) return 'backfill';
   return now - good >= TRAFFIC_REFRESH_MS ? 'refresh' : null;
 }
 
@@ -132,7 +135,7 @@ const stampText = (d: Date) => `${dayText(d)}, ${String(d.getUTCHours()).padStar
 export type StatsCell = { text: string; tip: string; tone: 'ok' | 'warn' | 'bad' | 'none' };
 
 export const UPTIME_HELP = 'Share of the background health checks (one about every 5 minutes while the proxy is in service) that got an answer through the proxy in the last 30 days.';
-export const DATA_HELP = 'Traffic of the phone behind this proxy in the last 30 days, both directions, as the provider reports it. Read about once an hour.';
+export const DATA_HELP = 'Traffic of the phone behind this proxy in the last 30 days, both directions, as the provider reports it for the whole phone. Read about once an hour.';
 
 export function uptimeCell(s: Stats30, now: Date): StatsCell {
   const pct = uptimePct(s.ok, s.checks);
@@ -148,7 +151,12 @@ export function uptimeCell(s: Stats30, now: Date): StatsCell {
 
 export function dataCell(s: Stats30, now: Date): StatsCell {
   if (s.bytesIn === null || s.bytesOut === null || !s.trafficSyncedAt) {
-    return { text: '—', tip: s.trafficError ? `No data yet: ${s.trafficError}` : 'No traffic data from the provider yet', tone: 'none' };
+    return { text: '—', tip: s.trafficError ? `No data: ${s.trafficError}` : 'No traffic data from the provider yet', tone: 'none' };
+  }
+  // The last good read is older than the window: the stored days say nothing
+  // about the last 30 days, so no number is shown.
+  if (s.trafficSyncedAt.getTime() < statsSince(now).getTime()) {
+    return { text: '—', tip: `No data in the last 30 days · last read ${stampText(s.trafficSyncedAt)}${s.trafficError ? `: ${s.trafficError}` : ''}`, tone: 'warn' };
   }
   const old = now.getTime() - s.trafficSyncedAt.getTime() > TRAFFIC_STALE_MS;
   return {

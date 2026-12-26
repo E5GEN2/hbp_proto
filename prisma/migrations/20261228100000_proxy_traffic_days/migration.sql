@@ -3,6 +3,7 @@ ALTER TABLE "proxies" ADD COLUMN "trafficSyncedAt" TIMESTAMP(3);
 ALTER TABLE "proxies" ADD COLUMN "trafficBackfilledAt" TIMESTAMP(3);
 ALTER TABLE "proxies" ADD COLUMN "trafficTriedAt" TIMESTAMP(3);
 ALTER TABLE "proxies" ADD COLUMN "trafficError" TEXT;
+ALTER TABLE "proxies" ADD COLUMN "trafficDeviceId" TEXT;
 
 CREATE TABLE "proxy_traffic_days" (
     "proxyId" TEXT NOT NULL,

@@ -31,6 +31,8 @@ eq('read 10 minutes ago → nothing', trafficDue({ trafficSyncedAt: ago(600_000)
 eq('read an hour ago → refresh', trafficDue({ trafficSyncedAt: ago(TRAFFIC_REFRESH_MS), trafficBackfilledAt: ago(9e7), trafficTriedAt: ago(TRAFFIC_REFRESH_MS) }, t), 'refresh');
 eq('refresh failed a minute ago → wait', trafficDue({ trafficSyncedAt: ago(2 * TRAFFIC_REFRESH_MS), trafficBackfilledAt: ago(9e7), trafficTriedAt: ago(60_000) }, t), null);
 eq('refresh failed 15 minutes ago → refresh', trafficDue({ trafficSyncedAt: ago(2 * TRAFFIC_REFRESH_MS), trafficBackfilledAt: ago(9e7), trafficTriedAt: ago(TRAFFIC_RETRY_MS) }, t), 'refresh');
+eq('last good read 3 days ago → the whole window again', trafficDue({ trafficSyncedAt: D('2026-12-23T23:00:00Z'), trafficBackfilledAt: D('2026-12-01T00:00:00Z'), trafficTriedAt: D('2026-12-23T23:00:00Z') }, t), 'backfill');
+eq('last good read 2 days ago (inside a short read) → refresh', trafficDue({ trafficSyncedAt: D('2026-12-24T00:10:00Z'), trafficBackfilledAt: D('2026-12-01T00:00:00Z'), trafficTriedAt: D('2026-12-24T00:10:00Z') }, t), 'refresh');
 eq('a short read that worked before the first full one → still backfill', trafficDue({ trafficSyncedAt: ago(60_000), trafficBackfilledAt: null, trafficTriedAt: ago(60_000) }, t), 'backfill');
 
 // ── the provider's rows ────────────────────────────────────────────────────
@@ -64,7 +66,8 @@ eq('uptime: one check', uptimeCell(s({ checks: 1, ok: 0, uptimeSince: D('2026-12
 eq('uptime: bad', uptimeCell(s({ checks: 100, ok: 94, uptimeSince: D('2026-12-20T00:00:00Z') }), now), { text: '94%', tip: '94 of 100 health checks answered · measured since Dec 20 (7 days)', tone: 'bad' });
 eq('uptime tones at the limits', [uptimeCell(s({ checks: 100, ok: 99 }), now).tone, uptimeCell(s({ checks: 1000, ok: 989 }), now).tone, uptimeCell(s({ checks: 100, ok: 95 }), now).tone, uptimeCell(s({ checks: 1000, ok: 949 }), now).tone], ['ok', 'warn', 'warn', 'bad']);
 eq('data: never read', dataCell(s({}), now), { text: '—', tip: 'No traffic data from the provider yet', tone: 'none' });
-eq('data: never read, with the reason', dataCell(s({ trafficError: 'no such connection at Xgodo' }), now), { text: '—', tip: 'No data yet: no such connection at Xgodo', tone: 'none' });
+eq('data: never read, with the reason', dataCell(s({ trafficError: 'no such connection at Xgodo' }), now), { text: '—', tip: 'No data: no such connection at Xgodo', tone: 'none' });
+eq('data: last read before the window → a dash, not an old sum', dataCell(s({ bytesIn: 0n, bytesOut: 0n, trafficSyncedAt: D('2026-11-20T10:00:00Z'), trafficError: 'no such connection at Xgodo' }), now), { text: '—', tip: 'No data in the last 30 days · last read Nov 20, 10:00 UTC: no such connection at Xgodo', tone: 'warn' });
 eq('data: fresh', dataCell(s({ bytesIn: 9_174_930_025n, bytesOut: 172_501_226_871n, trafficSyncedAt: D('2026-12-26T06:05:00Z') }), now), { text: '182 GB', tip: 'In 9.2 GB · out 173 GB · read Dec 26, 06:05 UTC', tone: 'none' });
 eq('data: read once, no traffic → 0, not a dash', dataCell(s({ bytesIn: 0n, bytesOut: 0n, trafficSyncedAt: D('2026-12-26T06:05:00Z') }), now).text, '0 MB');
 eq('data: old', dataCell(s({ bytesIn: 1n, bytesOut: 1n, trafficSyncedAt: new Date(t - TRAFFIC_STALE_MS - 1), trafficError: 'Xgodo /devices/proxy-bandwidth: HTTP 502' }), now), { text: '0 MB', tip: 'In 0 MB · out 0 MB · read Dec 26, 00:29 UTC · NOT updated since then: Xgodo /devices/proxy-bandwidth: HTTP 502', tone: 'warn' });

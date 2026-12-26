@@ -237,8 +237,9 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                   <td className="col-text muted">{p.pool}</td>
                   <td className="col-text td-mono"><span className="cell-tip" data-tip={`${p.ip}:${p.port}:${p.username}:${p.password}`}>{p.ip}:{p.port}:{p.username}:{p.password}</span></td>
                   <td className="col-text td-mono"><span className="cell-tip" data-tip={p.modem}>{p.modem}</span></td>
-                  <td className="col-num"><span className="cell-tip" data-tip={p.data30.tip} style={{ color: TONE[p.data30.tone] }}>{p.data30.text}</span></td>
-                  <td className="col-num"><span className="cell-tip" data-tip={p.uptime30.tip} style={{ color: TONE[p.uptime30.tone] }}>{p.uptime30.text}</span></td>
+                  {/* A bare data-tip always opens; .cell-tip opens only for clipped text. */}
+                  <td className="col-num"><span data-tip={p.data30.tip} style={{ color: TONE[p.data30.tone] }}>{p.data30.text}</span></td>
+                  <td className="col-num"><span data-tip={p.uptime30.tip} style={{ color: TONE[p.uptime30.tone] }}>{p.uptime30.text}</span></td>
                   <td className="col-date">{fmtAdminStamp(historyMode ? p.histReleasedAt : p.registeredAt)}</td>
                   <td className="col-status">{historyMode
                     ? (() => { const r = HIST_REASON[p.histReason ?? 'RELEASED'] ?? { label: cap((p.histReason ?? 'RELEASED').replace(/_/g, ' ')), chip: 'released' }; return <span className={`chip ${r.chip} cell-tip chip-clip`} data-tip={r.label}>{r.label}</span>; })()

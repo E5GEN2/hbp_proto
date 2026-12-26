@@ -10,7 +10,7 @@ import { noAnswer, NO_ANSWER_LABEL, probeFailText, asProbeFail, PROBE_ALERT_FAIL
 import { HealthCheckButton } from '@/components/admin/HealthCheckButtons';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { proxyStats30 } from '@/lib/proxy-stats';
-import { NO_STATS, dataCell, uptimeCell } from '@/lib/proxy-stats-rules';
+import { NO_STATS, dataCell, uptimeCell, DATA_HELP, UPTIME_HELP } from '@/lib/proxy-stats-rules';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
 import { EntityActivityWidget } from '@/components/admin/EntityActivityWidget';
@@ -146,8 +146,8 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
 
         {/* KPI strip — Uptime 30D · Data 30D (measured: lib/proxy-stats) · Last check (measured: the last test request through the proxy) */}
         <div className="kpi-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)', marginTop: 16 }}>
-          <div className="mini-stat"><div className="mini-stat-label">Uptime 30D</div><div className="mini-stat-value" style={{ color: statTone[up30.tone] }}>{up30.text}</div><div className="mini-stat-note">{up30.tip}</div></div>
-          <div className="mini-stat"><div className="mini-stat-label">Data 30D</div><div className="mini-stat-value" style={{ color: data30.tone === 'warn' ? 'var(--warning)' : undefined }}>{data30.text}</div><div className="mini-stat-note">{data30.tip}</div></div>
+          <div className="mini-stat"><div className="mini-stat-label">Uptime 30D <span className="help-tip" data-tip={UPTIME_HELP}>i</span></div><div className="mini-stat-value" style={{ color: statTone[up30.tone] }}>{up30.text}</div><div className="mini-stat-note">{up30.tip}</div></div>
+          <div className="mini-stat"><div className="mini-stat-label">Data 30D <span className="help-tip" data-tip={DATA_HELP}>i</span></div><div className="mini-stat-value" style={{ color: data30.tone === 'warn' ? 'var(--warning)' : undefined }}>{data30.text}</div><div className="mini-stat-note">{data30.tip}</div></div>
           <div className="mini-stat"><div className="mini-stat-label">Last check</div><div className="mini-stat-value" style={{ color: proxy.probeOk === true ? 'var(--success)' : proxy.probeOk === false ? 'var(--danger)' : undefined }}>{proxy.probeOk === true ? `${proxy.probeMs} ms` : proxy.probeOk === false ? 'No answer' : '—'}</div></div>
         </div>
 

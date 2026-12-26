@@ -95,7 +95,7 @@ export function RegisterForm({ orderLine }: { orderLine: string | null }) {
           </div>
         </div>
         <div className="form-row">
-          <label className="form-label" htmlFor="reg-telegram">Telegram username <span style={{ color: 'var(--muted)', fontWeight: 400 }}>· optional</span></label>
+          <label className="form-label" htmlFor="reg-telegram">Telegram</label>
           <input id="reg-telegram" className="form-input" value={telegram} onChange={e => setTelegram(e.target.value)} placeholder="@username" maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false} />
           <div style={{ marginTop: 6, color: 'var(--muted)', fontSize: 11.5, lineHeight: 1.45 }}>
             We recommend adding it. Telegram is the fastest way for our support to reach you about your proxies, an order or a payment.

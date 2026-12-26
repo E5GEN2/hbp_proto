@@ -44,7 +44,7 @@ export async function POST(req: Request) {
   }
 
   const body = { planId: b.planId, qty: b.qty, autoExtend: false, paymentMethod: 'crypto', payCoin: b.coin };
-  let res = await placeOrderForUser(user.id, body);
+  let res = await placeOrderForUser(user.id, body, { bot: true });
   if (res.status === 409) {
     const j = await res.clone().json().catch(() => ({} as any));
     if (j?.orderId && !j?.promoUsed) {
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
       }
       try { await clientCancelNewOrder({ orderId: j.orderId, clientId: user.id }); }
       catch (e: any) { return NextResponse.json({ error: e?.message ?? 'Could not replace the unpaid order.' }, { status: 409 }); }
-      res = await placeOrderForUser(user.id, body);
+      res = await placeOrderForUser(user.id, body, { bot: true });
     } else if (j?.orderId && j?.promoUsed) {
       // "Trial already used" for an order that never started and that no
       // money can be on (its charge failed or expired): cleared, so the buyer
@@ -74,7 +74,7 @@ export async function POST(req: Request) {
       if (order && order.clientId === user.id && deadTrialOrder(order)) {
         try {
           await clientCancelNewOrder({ orderId: j.orderId, clientId: user.id });
-          res = await placeOrderForUser(user.id, body);
+          res = await placeOrderForUser(user.id, body, { bot: true });
         } catch { /* keep the first answer */ }
       }
     }

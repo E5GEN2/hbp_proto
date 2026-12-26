@@ -83,7 +83,7 @@ function RegisterForm() {
       {orderSummary(ret) && (
         <div style={{ marginBottom: 16, padding: '12px 14px', borderRadius: 10, background: 'var(--surface-2, rgba(0,0,0,0.04))', fontSize: 13.5, lineHeight: 1.45 }}>
           <div style={{ fontWeight: 600 }}>Your order: {orderSummary(ret)}</div>
-          <div style={{ color: 'var(--muted)', marginTop: 4 }}>Create an account, enter the 6-digit code we email you, then pay by card or crypto. Takes about a minute; the proxy login appears right after payment.</div>
+          <div style={{ color: 'var(--muted)', marginTop: 4 }}>Create an account, enter the 6-digit code we email you, then pay with crypto. Takes about a minute; the proxy login appears right after payment.</div>
         </div>
       )}
       <div className="auth-title">Create account</div>

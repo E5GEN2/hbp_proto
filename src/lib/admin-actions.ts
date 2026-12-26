@@ -197,7 +197,7 @@ export const retryUpstreamResetAction = guarded(async function retryUpstreamRese
   // Who started it, and how it ended (no secret values in the text).
   if (r.state !== 'none') {
     await prisma.log.create({ data: { actorId: actor.id, action: 'PROXY.UPSTREAM_RESET_RETRY', objectType: 'PROXY', objectId: id,
-      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'waiting' ? (r.settling ? 'provider steps done; the first test request goes out 45 seconds after the IP change' : 'provider steps done; the proxy does not answer a test request yet') : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
+      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'waiting' ? (r.settling ? 'provider steps done; the first test request goes out 45 seconds after the IP change' : 'provider steps done; the proxy does not answer a test request yet') : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : r.state === 'skipped' ? `not started: ${(r.message ?? 'not due yet').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
   }
   bust();
   if (r.state === 'failed') throw new Error(r.message || 'Reset failed');

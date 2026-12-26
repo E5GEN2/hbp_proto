@@ -43,7 +43,11 @@ export async function releaseProxyRow(tx: Tx, proxyId: string, now: Date, o: {
   // without a row.
   await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${proxyId} FOR UPDATE`;
   const listed = await tx.proxyWhitelist.deleteMany({ where: { proxyId } });
-  const recent = await tx.proxy.findFirst({ where: { id: proxyId, whitelistChangedAt: { gt: new Date(now.getTime() - 10 * 60_000) } }, select: { id: true } });
+  // Also a client's own password / link change that is running, or that never
+  // finished: its value may be at the provider and not saved. The reset
+  // waits for the change and then replaces both values.
+  const since = new Date(now.getTime() - 10 * 60_000);
+  const recent = await tx.proxy.findFirst({ where: { id: proxyId, OR: [{ whitelistChangedAt: { gt: since } }, { credentialChangeAt: { gt: since } }] }, select: { id: true } });
   const on = listed.count > 0 || !!recent || await upstreamResetOnInTx(tx);
   const cur = on ? await tx.proxy.findUnique({ where: { id: proxyId }, select: { password: true } }) : null;
   const data: Prisma.ProxyUncheckedUpdateInput = on

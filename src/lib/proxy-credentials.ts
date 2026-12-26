@@ -15,6 +15,7 @@ import { prisma } from './prisma';
 import * as X from './upstream/xgodo';
 import { isXgodoLogin, xgodoLinkId, xgodoRotateUrl } from './upstream/reset-rules';
 import { sendAdminTelegram } from './telegram';
+import { hitRateLimit, peekRateLimit, recordHit } from './rate-limit';
 import {
   CRED_COPY, CRED_DONE, CRED_FAILED, CRED_WINDOW_MS, credBusy, credNextAt, credWaitText, credLeft, type CredKind,
 } from './credential-rules';
@@ -22,8 +23,19 @@ import {
 const log = (actorId: string | null, action: string, proxyId: string, detail: string) =>
   prisma.log.create({ data: { actorId, action, objectType: 'PROXY', objectId: proxyId, detail } }).catch(() => undefined);
 const why = (e: unknown) => e instanceof X.XgodoError ? e.message.slice(0, 160) : 'provider call failed';
-/** Problems only a person can solve reach the operators' chat. No values. */
-const tellOps = (text: string) => sendAdminTelegram(text).catch(() => false);
+/** Problems only a person can solve reach the operators' chat. No values.
+ *  One message per proxy and subject in 6 hours: a client who presses the
+ *  button again must not flood the chat. */
+const tellOps = (proxyId: string, subject: string, text: string) => {
+  if (hitRateLimit(`cred:ops:${proxyId}:${subject}`, 1, 6 * 60 * 60_000)) return;
+  void sendAdminTelegram(`⚠️ ${proxyId}: ${text}`).catch(() => false);
+};
+/** Failed changes are not counted by the daily limit. This brake stops a
+ *  client who repeats a change that cannot work: 3 failures per proxy and
+ *  kind in an hour, then no provider call until the hour passed. */
+const FAIL_MAX = 3, FAIL_WINDOW_MS = 60 * 60_000;
+const failKey = (proxyId: string, kind: CredKind) => `cred:fail:${proxyId}:${kind}`;
+const noteFail = (proxyId: string, kind: CredKind) => recordHit(failKey(proxyId, kind), FAIL_WINDOW_MS);
 
 /** True when the password / link of this proxy can be changed at the provider. */
 export function credentialChangeAvailable(p: { username: string; status: string; upstreamResetPending: boolean }): boolean {
@@ -68,14 +80,24 @@ async function begin(proxyId: string, userId: string, kind: CredKind): Promise<I
       if (!xgodoLinkId(p.rotationUrl)) throw new Error(CRED_COPY.notAvailable);
       // Changing a link kills the old one. A link that another proxy also has
       // saved is somebody's mistake: it must not die by a client's click.
-      const twin = await tx.proxy.findFirst({ where: { rotationUrl: p.rotationUrl, id: { not: proxyId } }, select: { id: true } });
+      // Compared by link id: the same link may be saved in another spelling.
+      const twin = await tx.proxy.findFirst({ where: { rotationUrl: { contains: xgodoLinkId(p.rotationUrl)!, mode: 'insensitive' }, id: { not: proxyId } }, select: { id: true } });
       if (twin) {
         await log(userId, CRED_FAILED, proxyId, `Rotation link change refused: ${twin.id} has the same link saved · nothing changed`);
+        tellOps(proxyId, 'twin', `a client asked for a new rotation link, but ${twin.id} has the same link saved. Nothing was changed. Save the right link on each proxy.`);
         throw new Error(CRED_COPY.linkLost);
       }
     }
     const now = Date.now();
     if (credBusy(p.credentialChangeAt, now)) throw new Error(CRED_COPY.busy);
+    if (peekRateLimit(failKey(proxyId, kind), FAIL_MAX, FAIL_WINDOW_MS)) throw new Error(CRED_COPY.failedTooOften);
+    // A mark that is still set and no longer fresh: an earlier change never
+    // finished (the server stopped in the middle). Its value may be at the
+    // provider and not saved here.
+    if (p.credentialChangeAt) {
+      await log(null, CRED_FAILED, proxyId, 'An earlier password or link change of the client did not finish · the saved values may be out of date');
+      tellOps(proxyId, 'unfinished', 'an earlier password or link change of the client did not finish. Compare the saved password and rotation link with Xgodo.');
+    }
     const times = await doneTimes(tx, proxyId, userId, kind, now);
     const next = credNextAt(times, now);
     if (next) throw new Error(CRED_COPY.limit(kind, credWaitText(next, now)));
@@ -93,24 +115,36 @@ const end = (proxyId: string, i: Intent) =>
 const stillOwned = async (i: Intent, userId: string) =>
   !!(await prisma.assignment.findFirst({ where: { id: i.assignmentId, releasedAt: null, order: { clientId: userId, status: { not: 'SUSPENDED' } } }, select: { id: true } }));
 
-export async function changeClientPassword(proxyId: string, userId: string): Promise<{ cut: boolean; hadLink: boolean }> {
+/** A second read of the provider's password, this long after the first. */
+const SETTLE_READ_MS = process.env.NODE_ENV === 'production' ? 2500 : 300;
+
+export async function changeClientPassword(proxyId: string, userId: string): Promise<{ cut: boolean; hadLink: boolean; linkDead: boolean }> {
   const i = await begin(proxyId, userId, 'password');
   try {
     let password: string;
     try { password = await X.rotatePassword(i.connectionId); }
     catch (e) {
-      // The call may have been applied without an answer: ask the provider
-      // which password it has now.
-      let current: string | null | undefined;
-      try { current = await X.connectionPassword(i.connectionId); } catch { current = undefined; }
-      if (current && current !== i.password) password = current;
-      else if (current === i.password) {
-        await log(userId, CRED_FAILED, proxyId, `Password change: ${why(e)} · Xgodo still has the old password · nothing changed`);
+      const status = e instanceof X.XgodoError ? e.status : 0;
+      if (status === 401 || status === 403) tellOps(proxyId, 'token', 'Xgodo refused the account token on a client\'s password change.');
+      // A clear refusal: nothing was changed, nothing to read.
+      if (status >= 400 && status < 500) {
+        noteFail(proxyId, 'password');
+        await log(userId, CRED_FAILED, proxyId, `Password change: ${why(e)} · refused by Xgodo · nothing changed`);
         throw new Error(CRED_COPY.provider);
-      } else {
-        await log(userId, CRED_FAILED, proxyId, `Password change: ${why(e)} · Xgodo could not be asked for the result · the saved password may be out of date`);
-        void tellOps(`⚠️ ${proxyId}: a client's password change got no answer from Xgodo, and the result could not be read. The saved password may be out of date. Compare it with Xgodo.`);
-        throw new Error(CRED_COPY.passwordUnknown);
+      }
+      // No answer or a server error: the call may have been applied. Ask the
+      // provider which password it has now — twice, a late change needs time.
+      const read = async () => { try { return await X.connectionPassword(i.connectionId); } catch { return undefined; } };
+      let current = await read();
+      if (current === i.password) { await new Promise(r => setTimeout(r, SETTLE_READ_MS)); current = await read(); }
+      if (current && current !== i.password) password = current;
+      else {
+        noteFail(proxyId, 'password');
+        await log(userId, CRED_FAILED, proxyId, current === i.password
+          ? `Password change: ${why(e)} · Xgodo still had the old password when asked twice · the result is not certain`
+          : `Password change: ${why(e)} · Xgodo could not be asked for the result · the saved password may be out of date`);
+        if (current !== i.password) tellOps(proxyId, 'password', 'a client\'s password change got no answer from Xgodo, and the result could not be read. The saved password may be out of date. Compare it with Xgodo.');
+        throw new Error(current === i.password ? CRED_COPY.provider : CRED_COPY.passwordUnknown);
       }
     }
     const now = new Date();
@@ -121,24 +155,31 @@ export async function changeClientPassword(proxyId: string, userId: string): Pro
       const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: { upstreamResetPending: true } });
       if (!p?.upstreamResetPending) {
         await log(userId, CRED_FAILED, proxyId, 'Password change: applied at Xgodo, but the saved password was edited meanwhile · the saved password is out of date');
-        void tellOps(`⚠️ ${proxyId}: a client's password change was applied at Xgodo, but the saved password was edited at the same time. The saved password is out of date. Compare it with Xgodo.`);
+        tellOps(proxyId, 'password', 'a client\'s password change was applied at Xgodo, but the saved password was edited at the same time. The saved password is out of date. Compare it with Xgodo.');
       }
       throw new Error(p?.upstreamResetPending ? 'Forbidden' : CRED_COPY.passwordUnknown);
     }
 
     // The cut: an IP change of the phone ends every open connection.
     const linkId = xgodoLinkId(i.rotationUrl);
-    let cut = false; let cutNote = 'no rotation link: open connections were not closed';
+    let cut = false; let linkDead = false; let cutNote = 'no rotation link: open connections were not closed';
     if (linkId) {
       try {
         await X.triggerRotation(linkId);
         cut = true; cutNote = 'IP changed: open connections closed';
         await prisma.proxy.updateMany({ where: { id: proxyId, password }, data: { ipRotatedAt: new Date() } });
-      } catch (e) { cutNote = `the IP change failed (${why(e)}): open connections were NOT closed`; }
+      } catch (e) {
+        const status = e instanceof X.XgodoError ? e.status : 0;
+        if (status === 404) {
+          linkDead = true; cutNote = 'the saved rotation link does not exist at Xgodo: open connections were NOT closed';
+          tellOps(proxyId, 'link', 'a client changed the password, and Xgodo does not know the saved rotation link, so open connections were not closed. Save the right link on the proxy.');
+        } else if (status === 0) cutNote = `the IP change got no answer (${why(e)}): it is not known whether open connections were closed`;
+        else cutNote = `the IP change failed (${why(e)}): open connections were NOT closed`;
+      }
     }
     await log(userId, CRED_DONE.password, proxyId, `Client changed the password · applied at Xgodo · ${cutNote}`);
     if (!(await stillOwned(i, userId))) throw new Error('Forbidden');
-    return { cut, hadLink: !!linkId };
+    return { cut, hadLink: !!linkId, linkDead };
   } finally { await end(proxyId, i); }
 }
 
@@ -152,10 +193,13 @@ export async function changeClientLink(proxyId: string, userId: string): Promise
       const conn = (await X.listConnections()).find(c => c.connectionId === i.connectionId);
       if (conn?.deviceId) deviceId = conn.deviceId;
     } catch (e) {
+      noteFail(proxyId, 'link');
+      if (e instanceof X.XgodoError && (e.status === 401 || e.status === 403)) tellOps(proxyId, 'token', 'Xgodo refused the account token on a client\'s rotation link change.');
       await log(userId, CRED_FAILED, proxyId, `Rotation link change: ${why(e)} · nothing changed`);
       throw new Error(CRED_COPY.provider);
     }
     if (!deviceId) {
+      noteFail(proxyId, 'link');
       await log(userId, CRED_FAILED, proxyId, 'Rotation link change refused: the connection is not attached to a phone at Xgodo · nothing changed');
       throw new Error(CRED_COPY.notAvailable);
     }
@@ -163,20 +207,22 @@ export async function changeClientLink(proxyId: string, userId: string): Promise
     let link: { id: string; url: string; deviceId: string | null };
     try { link = await X.rotateLink(linkId); }
     catch (e) {
+      noteFail(proxyId, 'link');
       if (e instanceof X.XgodoError && e.status === 404) {
         // The saved link does not exist at the provider: only a person can find the right one.
         await log(userId, CRED_FAILED, proxyId, 'Rotation link change: Xgodo does not know the saved link · an admin must save the right link');
-        void tellOps(`⚠️ ${proxyId}: a client asked for a new rotation link, and Xgodo does not know the saved one. Save the right link on the proxy.`);
+        tellOps(proxyId, 'link', 'a client asked for a new rotation link, and Xgodo does not know the saved one. Save the right link on the proxy.');
         throw new Error(CRED_COPY.linkLost);
       }
-      if (e instanceof X.XgodoError && !e.retryable && e.status >= 400 && e.status < 500) {
-        // A clear refusal: nothing was changed.
+      if (e instanceof X.XgodoError && e.status >= 400 && e.status < 500) {
+        // A clear refusal (a rate limit included): nothing was changed.
+        if (e.status === 401 || e.status === 403) tellOps(proxyId, 'token', 'Xgodo refused the account token on a client\'s rotation link change.');
         await log(userId, CRED_FAILED, proxyId, `Rotation link change: ${why(e)} · nothing changed`);
         throw new Error(CRED_COPY.provider);
       }
       // No answer: the link may be replaced, and the provider cannot be asked for the new one.
       await log(userId, CRED_FAILED, proxyId, `Rotation link change: ${why(e)} · the result is unknown · the saved link may be dead`);
-      void tellOps(`⚠️ ${proxyId}: a client's rotation link change got no answer from Xgodo. The saved link may be dead. Check it at Xgodo and save the right one.`);
+      tellOps(proxyId, 'link', 'a client\'s rotation link change got no answer from Xgodo. The saved link may be dead. Check it at Xgodo and save the right one.');
       throw new Error(CRED_COPY.linkUnknown);
     }
     const url = xgodoRotateUrl(link.id);
@@ -187,13 +233,14 @@ export async function changeClientLink(proxyId: string, userId: string): Promise
       await log(userId, CRED_FAILED, proxyId, link.deviceId && link.deviceId !== deviceId
         ? `Rotation link change: the saved link belonged to another phone at Xgodo (device ${link.deviceId}); it was replaced there and removed from this proxy`
         : 'Rotation link change: the new link id has an unknown shape; the link was removed from this proxy');
-      void tellOps(`⚠️ ${proxyId}: a client's rotation link change ended without a usable link. The proxy has no rotation link now. Save the right one.`);
+      noteFail(proxyId, 'link');
+      tellOps(proxyId, 'link', 'a client\'s rotation link change ended without a usable link. The proxy has no rotation link now. Save the right one.');
       throw new Error(CRED_COPY.linkLost);
     }
     const saved = await prisma.proxy.updateMany({ where: { id: proxyId, rotationUrl: oldUrl }, data: { rotationUrl: url } });
     if (saved.count === 0) {
       await log(userId, CRED_FAILED, proxyId, 'Rotation link change: applied at Xgodo, but the saved link was edited meanwhile · the saved link may be dead');
-      void tellOps(`⚠️ ${proxyId}: a client's rotation link change was applied at Xgodo, but the saved link was edited at the same time. Check the saved link.`);
+      tellOps(proxyId, 'link', 'a client\'s rotation link change was applied at Xgodo, but the saved link was edited at the same time. Check the saved link.');
       throw new Error(CRED_COPY.linkUnknown);
     }
     await log(userId, CRED_DONE.link, proxyId, `Client changed the rotation link · applied at Xgodo${link.deviceId ? '' : ' · Xgodo did not name the phone of the new link'}`);

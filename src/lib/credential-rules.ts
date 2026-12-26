@@ -41,6 +41,7 @@ export const CRED_COPY = {
     `You changed the ${kind === 'password' ? 'password' : 'rotation URL'} of this proxy ${CRED_DAILY_MAX} times in the last 24 hours. The next change is possible in ${wait}.`,
   notAvailable: 'This cannot be changed for this proxy right now. Contact support if you need new credentials.',
   busy: 'Another change is running on this proxy. Try again in a minute.',
+  failedTooOften: 'This change failed several times for this proxy. Try again in an hour, or contact support.',
   provider: 'The proxy provider did not answer. Nothing was changed. Try again in a few minutes.',
   // The provider call may have been applied, and the portal could not find out.
   passwordUnknown: 'We could not confirm the new password. If the proxy stops accepting the password shown here, press "Reset password" again or contact support.',
@@ -48,7 +49,9 @@ export const CRED_COPY = {
   linkLost: 'The rotation URL of this proxy needs a fix on our side. Support was told; contact us if you need it soon.',
   noLink: 'This proxy has no rotation URL.',
   // Confirm dialogs. Every sentence is true for the provider (measured 2026-12-26).
-  passwordConfirm: 'The proxy gets a new password. The portal then changes the IP of the proxy, and that closes every open connection.',
+  passwordConfirm: (hasLink: boolean) => hasLink
+    ? 'The proxy gets a new password. The portal then changes the IP of the proxy, and that closes every open connection.'
+    : 'The proxy gets a new password. Open connections are not closed.',
   passwordImpact: (hasLink: boolean, whitelistOn: boolean): string[] => [
     'The current password stops working. Update it in every tool that uses this proxy.',
     hasLink

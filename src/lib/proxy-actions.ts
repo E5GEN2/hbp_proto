@@ -67,7 +67,7 @@ export const resetProxyPasswordAction = guarded(async function resetProxyPasswor
   const id = String(proxyId);
   try {
     const r = await changeClientPassword(id, userId);
-    return { ok: true, cut: r.cut, hadLink: r.hadLink };
+    return { ok: true, cut: r.cut, hadLink: r.hadLink, linkDead: r.linkDead };
   } finally {
     // The page shows the stored values and the changes left, whatever happened.
     revalidatePath(`/proxies/${id}`);

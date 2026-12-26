@@ -52,6 +52,7 @@ export function CredentialsBlock({ proxies, reset }: { proxies: Proxy[]; reset?:
     try {
       const r = await resetProxyPasswordAction(reset.proxyId);
       if (r.cut) toast('Password changed', 'The proxy gets a new IP and answers again in about one minute.', 'success');
+      else if (r.linkDead) toast('Password changed', 'Open connections were not closed: the rotation URL of this proxy needs a fix on our side. Support was told.', 'warning');
       else if (r.hadLink) toast('Password changed', 'The IP change failed, so open connections were not closed. Use the rotation URL to close them.', 'warning');
       else toast('Password changed', 'Open connections run on the old password until they close.', 'success');
     } finally {
@@ -113,7 +114,7 @@ export function CredentialsBlock({ proxies, reset }: { proxies: Proxy[]; reset?:
             onClose={() => setAsking(false)}
             title="Reset the password?"
             entityLabel={reset.proxyId}
-            message={CRED_COPY.passwordConfirm}
+            message={CRED_COPY.passwordConfirm(reset.hasLink)}
             impact={CRED_COPY.passwordImpact(reset.hasLink, reset.whitelistOn)}
             confirmLabel="Reset password"
             onConfirm={resetPassword}

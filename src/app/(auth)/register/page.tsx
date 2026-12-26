@@ -86,7 +86,7 @@ function RegisterForm() {
       <form className="auth-form" onSubmit={onSubmit}>
         <div className="form-row">
           <label className="form-label">Name</label>
-          <input className="form-input" value={name} onChange={e => setName(e.target.value)} required minLength={2} />
+          <input className="form-input" value={name} onChange={e => setName(e.target.value)} required maxLength={80} />
         </div>
         <div className="form-row">
           <label className="form-label">Email</label>

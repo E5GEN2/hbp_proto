@@ -77,7 +77,10 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
   const showAssign = qtyNeeded > 0 && isPaidSet;
   // The same rule the server uses on cancel (refund-rules.ts): no refund
   // question when the newest received payment is already refunded.
-  const wasPaid = cancelLeavesRefundQuestion(order.paymentStatus === 'PAID' || order.paymentStatus === 'CONFIRMED', order.payments);
+  // A refund case that is already open keeps the choice too — the server
+  // honours "No refund" for it.
+  const wasPaid = order.exception === 'REFUND_PENDING'
+    || cancelLeavesRefundQuestion(order.paymentStatus === 'PAID' || order.paymentStatus === 'CONFIRMED', order.payments);
 
   // Live clock + per-tier grace, shared by the provisioning strip, the
   // time-horizon chip and the End-order gate below.

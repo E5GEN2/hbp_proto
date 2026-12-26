@@ -10,7 +10,15 @@ export const REFUND_CASE_OPEN = ['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'MANU
 /** Statuses of a payment whose money reached us at some point. */
 const MONEY_RECEIVED = ['CONFIRMED', 'PAID', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'REFUNDED', 'MANUAL_REVIEW'];
 
-type Pay = { status: string; createdAt: Date | string };
+type Num = number | string | { toString(): string } | null | undefined;
+type Pay = { status: string; createdAt: Date | string; gross?: Num; refundedAmount?: Num };
+const cents = (v: Num) => Math.round(Number(v) * 100);
+
+/** A refunded payment whose refund was smaller than the charge. */
+export function partlyRefunded(p: Pay): boolean {
+  return (p.status === 'REFUNDED' || p.status === 'REFUND_IN_PROGRESS')
+    && p.refundedAmount != null && p.gross != null && cents(p.refundedAmount) < cents(p.gross);
+}
 
 /** The newest payment of the order whose money reached us, or null. */
 export function newestReceived<P extends Pay>(payments: P[]): P | null {
@@ -31,13 +39,20 @@ export function newestReceived<P extends Pay>(payments: P[]): P | null {
 export function cancelLeavesRefundQuestion(orderPaid: boolean, payments: Pay[]): boolean {
   if (!orderPaid) return false;
   const newest = newestReceived(payments);
-  return !(newest && (newest.status === 'REFUNDED' || newest.status === 'REFUND_IN_PROGRESS'));
+  if (!newest || !(newest.status === 'REFUNDED' || newest.status === 'REFUND_IN_PROGRESS')) return true;
+  // A part refund leaves the rest of the charge undecided: the question stays.
+  return partlyRefunded(newest);
 }
 
 /** After a refund is completed: is the refund case of the order still open?
- *  `others` are the order's other payments. */
-export function refundCaseStillOpen(others: { status: string }[]): boolean {
-  return others.some(p => (REFUND_CASE_OPEN as readonly string[]).includes(p.status));
+ *  `others` are the order's other payments. Open while one of them is under a
+ *  request, a refund in progress or manual review; and while a payment that
+ *  was received AFTER the refunded one is still kept — the refund of an older
+ *  term does not answer the question about the present term. */
+export function refundCaseStillOpen(others: { status: string; createdAt?: Date | string }[], refundedAt?: Date | string): boolean {
+  const t = refundedAt === undefined ? null : new Date(refundedAt).getTime();
+  return others.some(p => (REFUND_CASE_OPEN as readonly string[]).includes(p.status)
+    || (t !== null && p.createdAt !== undefined && (p.status === 'CONFIRMED' || p.status === 'PAID') && new Date(p.createdAt).getTime() > t));
 }
 
 /** Statuses of a payment that can still pay for, or is paying for, a NEW

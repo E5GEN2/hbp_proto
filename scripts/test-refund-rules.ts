@@ -1,6 +1,6 @@
 // Refund rules (audit MON-03, MON-05, MON-06) and the bulk-confirm text (ODT-020).
 import {
-  cancelLeavesRefundQuestion, newestReceived, refundCaseStillOpen, refundEndsNewOrder, markPaidExternalRef,
+  cancelLeavesRefundQuestion, newestReceived, partlyRefunded, refundCaseStillOpen, refundEndsNewOrder, markPaidExternalRef,
 } from '../src/lib/refund-rules';
 import { bulkConfirmImpact } from '../src/lib/payment-bulk-rules';
 
@@ -26,7 +26,14 @@ eq('client asked for a refund of the newest: question', cancelLeavesRefundQuesti
 eq('newestReceived: by date, not by position; string dates work', newestReceived([{ status: 'CONFIRMED', createdAt: '2026-01-05T00:00:00Z' }, p('REFUNDED', 9), p('AWAITING', 20)])?.status, 'REFUNDED');
 eq('newestReceived: none', newestReceived([p('AWAITING', 1), p('FAILED', 2)]), null);
 
+eq('a part refund of the newest payment keeps the question', [cancelLeavesRefundQuestion(true, [{ ...p('REFUNDED', 1), gross: 100, refundedAmount: 10 }]), cancelLeavesRefundQuestion(true, [{ ...p('REFUND_IN_PROGRESS', 1), gross: '100.00', refundedAmount: '99.99' }])], [true, true]);
+eq('a full refund (or one with no amount stored) closes it', [cancelLeavesRefundQuestion(true, [{ ...p('REFUNDED', 1), gross: '25.00', refundedAmount: '25.00' }]), cancelLeavesRefundQuestion(true, [{ ...p('REFUNDED', 1), gross: 25, refundedAmount: null }])], [false, false]);
+eq('partlyRefunded: only refunded rows', [partlyRefunded({ ...p('CONFIRMED', 1), gross: 25, refundedAmount: 5 }), partlyRefunded({ ...p('REFUNDED', 1), gross: 25, refundedAmount: 5 })], [false, true]);
+
 // MON-03 — after a completed refund
+eq('an older term was refunded, the present term is still kept: case stays open', refundCaseStillOpen([p('CONFIRMED', 8)], d(1)), true);
+eq('the present term was refunded, an older term is kept: closed', refundCaseStillOpen([p('CONFIRMED', 1)], d(8)), false);
+eq('a newer charge that received nothing does not keep it open', refundCaseStillOpen([p('AWAITING', 9), p('FAILED', 10), p('REFUNDED', 11)], d(8)), false);
 eq('case B: an earlier term that is simply confirmed does not keep the case open', refundCaseStillOpen([{ status: 'CONFIRMED' }, { status: 'PAID' }]), false);
 eq('unpaid and dead charges do not keep it open', refundCaseStillOpen([{ status: 'AWAITING' }, { status: 'PENDING' }, { status: 'FAILED' }, { status: 'CANCELLED' }, { status: 'REFUNDED' }]), false);
 eq('another request, refund in progress or manual review keeps it open', ['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'MANUAL_REVIEW'].map(s => refundCaseStillOpen([{ status: s }])), [true, true, true]);

@@ -10,8 +10,7 @@ import { CredentialsBlock } from '@/components/client/CredentialsBlock';
 import { WhitelistPanel } from '@/components/client/WhitelistPanel';
 import { headers } from 'next/headers';
 import { suggestedIp, WHITELIST_COPY } from '@/lib/whitelist-rules';
-import { xgodoRef } from '@/lib/upstream/reset-rules';
-import { xgodoConfigured } from '@/lib/upstream/xgodo';
+import { whitelistAvailable as canWhitelist } from '@/lib/proxy-whitelist';
 import { RotationUrlPanel } from '@/components/client/RotationUrlPanel';
 import { ProxyLabelEdit } from '@/components/client/ProxyLabelEdit';
 import { ConnectionCheck } from '@/components/client/ConnectionCheck';
@@ -41,7 +40,7 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
   // The address this page was opened from (first x-forwarded-for hop, the
   // same contract as clientIp() in rate-limit.ts): offered in the whitelist form.
   const myIp = suggestedIp((await headers()).get('x-forwarded-for'));
-  const whitelistAvailable = !!xgodoRef(proxy) && xgodoConfigured() && !proxy.upstreamResetPending;
+  const whitelistAvailable = canWhitelist(proxy);
   const whitelistOn = proxy.whitelist.length > 0;
 
   return (

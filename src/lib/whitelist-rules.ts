@@ -2,9 +2,11 @@
 // tested in scripts/test-whitelist.ts.
 //
 // How the provider (Xgodo) treats the list of a login+password connection
-// (docs read 2026-12-25): while the list is empty the proxy accepts any
+// (docs read 2026-12-25, measured live on 2026-12-26): while the list is empty the proxy accepts any
 // address with its login and password. From the first entry on, ONLY the
-// listed addresses can connect, and they connect without the password.
+// listed addresses can connect, and their password is not checked. A change
+// takes effect in 2 to 4 seconds. The provider itself also accepts ranges,
+// IPv6 and private addresses; the portal does not.
 // The portal shows exactly that and promises nothing else.
 import { normalizeIpOrCidr } from './ip';
 
@@ -68,7 +70,9 @@ export function whitelistDiff(portal: string[], provider: string[]): { add: stri
 export const WHITELIST_COPY = {
   off: 'The list is empty: this proxy accepts any IP address with its login and password.',
   on: 'Only the listed IP addresses can use this proxy. They connect without the password. Every other address is refused, with the password too.',
-  first: 'After you add the first address, this proxy works ONLY from the listed addresses. Programs that connect from another address stop working at once.',
+  first: 'After you add the first address, this proxy works ONLY from the listed addresses, and they connect without the password. Programs that connect from another address stop working at once.',
+  shared: 'Everybody who connects from a listed address can use this proxy without the password. Do not list an address you share with others (a public VPN, an office or a mobile network).',
+  unsure: 'Xgodo did not confirm the change. The address is on your list and is applied within a few minutes. Remove it if you do not want it.',
   notAvailable: 'The IP whitelist is not available for this proxy. Contact support.',
   busy: 'The whitelist could not be changed right now. Nothing was changed. Try again in a minute.',
   checkOff: 'Not available while the IP whitelist is on: our servers are not on your list, so they cannot send a test request through this proxy.',

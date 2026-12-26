@@ -371,7 +371,7 @@ export async function runSweep(): Promise<SweepResult> {
         // — never re-stamp its reason, never re-pool a proxy the admin left
         // RELEASED, and never announce a release that did not happen here.
         let n = 0;
-        let resetHeld = false;
+        let resetHeld = false; let heldN = 0; // per proxy: one that had an IP whitelist is held even with the switch off
         await prisma.$transaction(async tx => {
           // Order row FIRST (the lock every renewal path takes): a contiguous
           // renewal committed since the snapshot keeps the assignments OPEN
@@ -399,7 +399,7 @@ export async function runSweep(): Promise<SweepResult> {
             });
             if (r.count === 0) continue;
             n++;
-            resetHeld = (await releaseProxyRow(tx, a.proxyId, releasedAt, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(releasedAt, false, true)! })).resetPending;
+            if ((await releaseProxyRow(tx, a.proxyId, releasedAt, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(releasedAt, false, true)! })).resetPending) { resetHeld = true; heldN++; }
           }
         });
         if (n === 0) return; // all closed concurrently — nothing happened here
@@ -414,7 +414,8 @@ export async function runSweep(): Promise<SweepResult> {
           (promo
             ? `Trial ended · released ${n} ${n === 1 ? 'proxy' : 'proxies'} at the end of the term`
             : `Auto-released ${n} ${n === 1 ? 'proxy' : 'proxies'} after grace`)
-          + (resetHeld ? ' · held out of the pool until the credential reset at the provider' : ' · pool restored, credentials/IP rotation markers stamped'));
+          + (resetHeld && heldN < n ? ` · ${heldN} held out of the pool until the credential reset at the provider, ${n - heldN} returned to the pool`
+            : resetHeld ? ' · held out of the pool until the credential reset at the provider' : ' · pool restored, credentials/IP rotation markers stamped'));
       });
     }
     });
@@ -897,7 +898,7 @@ export async function runSweep(): Promise<SweepResult> {
 
     // ── 11. Client IP whitelists at the provider ────────────────────────────
     //   The provider's list of a rented proxy must equal the portal's, and a
-    //   free proxy must have none (lib/proxy-whitelist). One cheap read per
+    //   proxy that is not rented must have none (lib/proxy-whitelist). One cheap read per
     //   run; a list is touched only where its size differs. A proxy whose
     //   list could not be corrected is an error of the run: until it is
     //   corrected a client is less protected than the portal says, or a free

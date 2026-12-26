@@ -86,6 +86,7 @@ export function WhitelistPanel({
         <label className="form-label">Public IPv4 address</label>
         <input className="form-input mono" value={ip} onChange={e => setIp(e.target.value)} placeholder="8.8.8.8" autoFocus
           onKeyDown={e => { if (e.key === 'Enter' && ip.trim() && !pending) add(); }} />
+        <div className="t-note" style={{ marginTop: 10 }}>{WHITELIST_COPY.shared}</div>
         {myIp && !mineListed && (
           <div className="t-note" style={{ marginTop: 10 }}>
             This page is open from <span className="mono">{myIp}</span>.{' '}

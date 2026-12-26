@@ -23,7 +23,7 @@ const eq = (name: string, got: unknown, want: unknown) => {
 type Mode = 'ok' | 'no-method' | 'tunnel-refused' | 'silent-auth' | 'silent-tunnel' | 'close-after-connect';
 let mode: Mode = 'ok';
 const seen: { user: string; pass: string; host: string; port: number }[] = [];
-let exitHost = '127.0.0.1';
+const exitHost = '127.0.0.1';
 const relay = net.createServer(c => {
   c.on('error', () => undefined);
   let buf = Buffer.alloc(0); let stage = 0; let user = '', pw = '';

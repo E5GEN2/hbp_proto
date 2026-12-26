@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { passwordChecklist, passwordPolicyError } from '@/lib/password-policy';
 import { safeReturn } from '@/lib/safe-return';
 import { acquisitionTag } from '@/lib/acquisition';
+import { parseTelegramHandle } from '@/lib/telegram-handle';
 
 // What the visitor is about to buy, read from the checkout ?return link, so a
 // visitor sent here from an ad or the Telegram bot sees the offer above the form.
@@ -29,6 +30,7 @@ function RegisterForm() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [telegram, setTelegram] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -37,11 +39,13 @@ function RegisterForm() {
     setErr(null);
     const policyErr = passwordPolicyError(password);
     if (policyErr) { setErr(policyErr); return; }
+    const tg = parseTelegramHandle(telegram);
+    if (tg.error) { setErr(tg.error); return; }
     setLoading(true);
     const r = await fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, email, password, return: ret, ...(src ? { src } : {}) }),
+      body: JSON.stringify({ name, email, password, ...(tg.value ? { telegram: tg.value } : {}), return: ret, ...(src ? { src } : {}) }),
     });
     const j = await r.json().catch(() => ({} as any));
     if (!r.ok) {
@@ -79,7 +83,7 @@ function RegisterForm() {
       {orderSummary(ret) && (
         <div style={{ marginBottom: 16, padding: '12px 14px', borderRadius: 10, background: 'var(--surface-2, rgba(0,0,0,0.04))', fontSize: 13.5, lineHeight: 1.45 }}>
           <div style={{ fontWeight: 600 }}>Your order: {orderSummary(ret)}</div>
-          <div style={{ color: 'var(--muted)', marginTop: 4 }}>Create an account, enter the 6-digit code we email you, then pay by card or crypto. Takes about a minute; the proxy login appears right after payment.</div>
+          <div style={{ color: 'var(--muted)', marginTop: 4 }}>Create an account, enter the 6-digit code we email you, then pay with crypto. Takes about a minute; the proxy login appears right after payment.</div>
         </div>
       )}
       <div className="auth-title">Create account</div>
@@ -99,6 +103,13 @@ function RegisterForm() {
             <Check ok={checks.length} label="8+ characters" />
             <Check ok={checks.upper} label="Uppercase letter" />
             <Check ok={checks.digit} label="Digit" />
+          </div>
+        </div>
+        <div className="form-row">
+          <label className="form-label" htmlFor="reg-telegram">Telegram username <span style={{ color: 'var(--muted)', fontWeight: 400 }}>· optional</span></label>
+          <input id="reg-telegram" className="form-input" value={telegram} onChange={e => setTelegram(e.target.value)} placeholder="@username" maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+          <div style={{ marginTop: 6, color: 'var(--muted)', fontSize: 11.5, lineHeight: 1.45 }}>
+            We recommend adding it. Telegram is the fastest way for our support to reach you about your proxies, an order or a payment.
           </div>
         </div>
         {err && <div className="form-help error">{err}</div>}

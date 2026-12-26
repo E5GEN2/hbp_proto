@@ -11,6 +11,7 @@ import { safeReturn } from '@/lib/safe-return';
 import { acquisitionTag } from '@/lib/acquisition';
 import { sendAdminTelegram, adminBurstAlert } from '@/lib/telegram';
 import { appUrl } from '@/lib/app-url';
+import { parseTelegramHandle } from '@/lib/telegram-handle';
 import { trackServerEvent } from '@/lib/track';
 import { BURST_WINDOW_MS, BurstMeter, SIGNUP_BURST_ALERT, SIGNUP_DAY_ALERT, isUndeliverableEmail } from '@/lib/abuse-guard';
 
@@ -23,6 +24,7 @@ const Schema = z.object({
   email: z.string().trim().email('Please enter a valid email address.').toLowerCase(),
   password: z.string().min(8, 'Password must be at least 8 characters.').max(128, 'Password is too long (128 characters at most).'),
   return: z.string().max(512).optional(), // purchase intent — threaded into the magic link
+  telegram: z.string().max(120, 'Telegram username is too long.').optional(), // optional contact — see lib/telegram-handle
   src: z.string().max(64).optional(), // where the visitor came from (?src= on the link) — see lib/acquisition
 });
 
@@ -86,6 +88,9 @@ export async function POST(req: Request) {
   if (isUndeliverableEmail(email)) {
     return NextResponse.json({ error: 'Please use a real email address — we send the verification code to it.' }, { status: 400 });
   }
+  // Optional. Checked before any limit is consumed: a typo must cost nothing.
+  const tg = parseTelegramHandle(parse.data.telegram);
+  if (tg.error) return NextResponse.json({ error: tg.error }, { status: 400 });
   const returnPath = safeReturn(parse.data.return);
 
   // Owner item 1: 8+ chars, an uppercase letter, a digit — one shared policy
@@ -123,7 +128,7 @@ export async function POST(req: Request) {
   const requireVerification = emailEnabled();
 
   await prisma.user.create({
-    data: { id, name, email, passwordHash, role: 'CLIENT', balance: 0, emailVerifiedAt: requireVerification ? null : new Date(), acquisition: acquisitionTag(parse.data.src) },
+    data: { id, name, email, passwordHash, role: 'CLIENT', balance: 0, emailVerifiedAt: requireVerification ? null : new Date(), telegram: tg.value, acquisition: acquisitionTag(parse.data.src) },
   });
 
   // Seed locked balance payment method

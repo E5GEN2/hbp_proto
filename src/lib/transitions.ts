@@ -2820,6 +2820,9 @@ export async function updateProxyCredentials({ proxyId, password, rotationUrl, l
       data: {
         ...(pwChanged ? { password: pw, passwordRotatedAt: new Date() } : {}),
         ...(urlChanged ? { rotationUrl: url } : {}),
+        // An admin saved the right values: a client change with an unknown
+        // result is settled.
+        credentialChangeAt: null,
         // New values on a proxy whose reset waits: the stored error may no
         // longer be true, and the system should look at the proxy again.
         ...(proxy.upstreamResetPending ? { upstreamResetError: null, upstreamResetManual: false, upstreamResetClaimedAt: null } : {}),

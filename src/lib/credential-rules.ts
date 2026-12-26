@@ -44,6 +44,8 @@ export const CRED_COPY = {
   failedTooOften: 'This change failed several times for this proxy. Try again in an hour, or contact support.',
   provider: 'The proxy provider did not answer. Nothing was changed. Try again in a few minutes.',
   // The provider call may have been applied, and the portal could not find out.
+  // No answer, and the provider still had the old password when asked twice.
+  passwordUncertain: 'The proxy provider did not answer. The password is probably unchanged. If the proxy stops accepting it, press "Reset password" again.',
   passwordUnknown: 'We could not confirm the new password. If the proxy stops accepting the password shown here, press "Reset password" again or contact support.',
   linkUnknown: 'We could not confirm the new rotation URL. If the URL shown here stopped working, contact support.',
   linkLost: 'The rotation URL of this proxy needs a fix on our side. Support was told; contact us if you need it soon.',

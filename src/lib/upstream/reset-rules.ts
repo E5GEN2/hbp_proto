@@ -82,6 +82,8 @@ export function resetDoneData(now: Date, toPool: boolean) {
     upstreamResetPending: false, upstreamResetReturn: false, upstreamResetStep: 0,
     upstreamResetClaimedAt: null, upstreamResetError: null, securityResetAt: now,
     upstreamResetManual: false, upstreamResetPwHash: null,
+    // Both values were replaced: a client change with an unknown result is settled.
+    credentialChangeAt: null,
     ...(toPool ? { status: 'AVAILABLE' as const, health: 'HEALTHY' as const } : {}),
   };
 }

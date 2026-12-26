@@ -18,6 +18,7 @@ const LOG_ACTION_CHIP: Record<string, string> = {
   'PAYMENT.REFUND': 'replacement', 'PAYMENT.REFUND_REQUEST': 'replacement', 'PAYMENT.IPN_MISMATCH': 'failed', 'PAYMENT.IPN_STALE': 'pending',
   'PROXY.ASSIGN': 'assigned', 'PROXY.MARK_FAULTY': 'faulty', 'PROXY.REGISTER': 'provisioning',
   'PROXY.RELEASE': 'released',
+  'PROXY.CLIENT_PASSWORD_CHANGE': 'active', 'PROXY.CLIENT_LINK_CHANGE': 'active', 'PROXY.CLIENT_CREDENTIAL_FAILED': 'failed',
   'PLAN.UPDATE': 'active', 'PLAN.CREATE': 'new', 'PLAN.DELETE': 'suspended',
   'CLIENT.BLOCK': 'suspended', 'CLIENT.UNBLOCK': 'active', 'CLIENT.RISK_UPDATE': 'pending',
   'CRON.HEALTH_CHECK': 'provisioning', 'PROXY.HEALTH_CHECK': 'provisioning', 'PROXY.NO_ANSWER': 'faulty', 'PROXY.ANSWERS_AGAIN': 'healthy', 'FLAG.UPDATE': 'active', 'PROVIDER.UPDATE': 'active',

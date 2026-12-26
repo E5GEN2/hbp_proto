@@ -8,6 +8,7 @@
  * Keep the rules here — the API routes / server actions are just thin wrappers.
  */
 
+import { credBusy } from './credential-rules';
 import { prisma } from './prisma';
 import { nextInvoiceId, nextOrderId, nextPaymentId, nextUserId, nextProxyIdBatch, nextAssignmentId } from './id';
 import { renewalBaseMs, extendedExpiry, healNotice, renewalPricing, consumeRenewalDiscountCycle, orderRenewalDiscountActive } from './renewal';
@@ -2788,12 +2789,15 @@ export async function updateProxyCredentials({ proxyId, password, rotationUrl, l
   if (url && url.length > 512) throw new Error('Rotation URL too long (max 512 characters)');
 
   return prisma.$transaction(async tx => {
+    // Same lock as a client's own change takes: the two cannot both pass.
+    await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${proxyId} FOR UPDATE`;
     const proxy = await tx.proxy.findUnique({
       where: { id: proxyId },
       include: { assignments: { where: { releasedAt: null }, take: 1, include: { order: { select: { clientId: true } } } } },
     });
     if (!proxy) throw new Error('Proxy not found');
     if (proxy.upstreamResetPending && resetLeased(proxy, Date.now())) throw new Error(RESET_COPY.editWhileRunning);
+    if (credBusy(proxy.credentialChangeAt, Date.now())) throw new Error('The client is changing the password or the rotation link of this proxy right now. Try again in a minute.');
     if (loaded && (loaded.password !== proxy.password || (loaded.rotationUrl?.trim() || null) !== (proxy.rotationUrl ?? null))) throw new Error(RESET_COPY.editStale);
 
     const pwChanged = proxy.password !== pw;
@@ -2816,6 +2820,9 @@ export async function updateProxyCredentials({ proxyId, password, rotationUrl, l
       data: {
         ...(pwChanged ? { password: pw, passwordRotatedAt: new Date() } : {}),
         ...(urlChanged ? { rotationUrl: url } : {}),
+        // An admin saved the right values: a client change with an unknown
+        // result is settled.
+        credentialChangeAt: null,
         // New values on a proxy whose reset waits: the stored error may no
         // longer be true, and the system should look at the proxy again.
         ...(proxy.upstreamResetPending ? { upstreamResetError: null, upstreamResetManual: false, upstreamResetClaimedAt: null } : {}),

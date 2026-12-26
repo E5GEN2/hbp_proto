@@ -1,6 +1,10 @@
 'use client';
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
+import { ConfirmAction } from '@/components/ui/ConfirmAction';
+import { resetProxyPasswordAction } from '@/lib/ui-actions/proxy-actions';
+import { CRED_COPY, CRED_DAILY_MAX } from '@/lib/credential-rules';
 
 type Proxy = {
   id: string;
@@ -34,8 +38,29 @@ function formatExport(proxies: Proxy[], format: Format, proto: Protocol): string
     .join('\n');
 }
 
-export function CredentialsBlock({ proxies }: { proxies: Proxy[] }) {
+/** The password change of ONE proxy (the proxy page). `off` = why the button
+ *  is disabled (not available for this proxy, or the daily limit is used). */
+export type PasswordReset = { proxyId: string; off: string | null; left: number; hasLink: boolean; whitelistOn: boolean };
+
+export function CredentialsBlock({ proxies, reset }: { proxies: Proxy[]; reset?: PasswordReset }) {
   const toast = useToast();
+  const router = useRouter();
+  const [asking, setAsking] = useState(false);
+
+  async function resetPassword() {
+    if (!reset) return;
+    try {
+      const r = await resetProxyPasswordAction(reset.proxyId);
+      if (r.cut) toast('Password changed', 'The proxy gets a new IP and answers again in about one minute.', 'success');
+      else if (r.linkDead) toast('Password changed', 'Open connections were not closed: the rotation URL of this proxy needs a fix on our side. Support was told.', 'warning');
+      else if (r.hadLink) toast('Password changed', 'The IP change failed, so open connections were not closed. Use the rotation URL to close them.', 'warning');
+      else toast('Password changed', 'Open connections run on the old password until they close.', 'success');
+    } finally {
+      // The page shows the stored password and the changes left, whatever happened.
+      router.refresh();
+    }
+  }
+
   const [protocol, setProtocol] = useState<Protocol>('socks5');
   const [format, setFormat] = useState<Format>('ip:port:user:pass');
 
@@ -73,9 +98,28 @@ export function CredentialsBlock({ proxies }: { proxies: Proxy[] }) {
           <pre className="export-preview">{preview}</pre>
           <div className="creds-actions">
             <button className="btn" onClick={copyAll}>Copy</button>
-            <button className="btn ghost" disabled title="Password reset ships in a later release">Reset password</button>
+            {reset && (
+              <button className="btn ghost" disabled={!!reset.off} title={reset.off ?? undefined} onClick={() => setAsking(true)}>Reset password</button>
+            )}
           </div>
         </div>
+        {reset && (
+          <div className="t-note" style={{ marginTop: 8 }}>
+            {reset.off ?? `Password changes left in 24 hours: ${reset.left} of ${CRED_DAILY_MAX}.`}
+          </div>
+        )}
+        {reset && (
+          <ConfirmAction
+            open={asking}
+            onClose={() => setAsking(false)}
+            title="Reset the password?"
+            entityLabel={reset.proxyId}
+            message={CRED_COPY.passwordConfirm(reset.hasLink)}
+            impact={CRED_COPY.passwordImpact(reset.hasLink, reset.whitelistOn)}
+            confirmLabel="Reset password"
+            onConfirm={resetPassword}
+          />
+        )}
       </div>
     </div>
   );

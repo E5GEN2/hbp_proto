@@ -3,7 +3,7 @@
 // counters reset on redeploy, which is fine for abuse throttling.
 const buckets = new Map<string, number[]>();
 const MAX_KEYS = 10_000;
-const STALE_MS = 2 * 60 * 60 * 1000; // just above the largest window in use
+const STALE_MS = 6 * 60 * 60 * 1000 + 5 * 60 * 1000; // just above the largest window in use (6 h)
 // The sign-in failure buckets (per IP, and per IP + target) use a 15-minute
 // window and are the keys a flood creates fastest — two per failed attempt.
 // They are dropped as soon as their window has passed.

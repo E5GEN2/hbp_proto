@@ -543,6 +543,10 @@ model Proxy {
   trafficDeviceId     String? // the phone the stored days were read from
   // Client IP whitelist: time of the last change (lib/proxy-whitelist.ts)
   whitelistChangedAt  DateTime?
+  // A client's own password / rotation-link change runs since this time
+  // (lib/proxy-credentials.ts); null when none runs. The credential reset
+  // waits for it.
+  credentialChangeAt  DateTime?
   trafficDays         ProxyTrafficDay[]
 
   assignments       Assignment[]

@@ -8,6 +8,7 @@ import { authOptions } from './auth';
 import { prisma } from './prisma';
 import { addClientWhitelistIp, removeClientWhitelistIp } from './proxy-whitelist';
 import { WHITELIST_COPY } from './whitelist-rules';
+import { changeClientPassword, changeClientLink } from './proxy-credentials';
 import { hitRateLimit, peekRateLimit, recordHit } from './rate-limit';
 import { checkProxy } from './proxy-health';
 import { probeSummary, probeClientText } from './probe-rules';
@@ -50,6 +51,41 @@ export const removeWhitelistIpAction = guarded(async function removeWhitelistIpA
   const r = await removeClientWhitelistIp(String(proxyId), userId, String(ip));
   revalidatePath(`/proxies/${proxyId}`);
   return { ok: true, last: r.last };
+});
+
+// Password and rotation link: the client changes them at the provider
+// (lib/proxy-credentials — ownership, the daily limit per proxy and the
+// provider calls). A ceiling per account on top: every press is a provider call.
+function credentialPace(userId: string) {
+  const wait = hitRateLimit(`cred:user:${userId}`, 20, 10 * 60_000);
+  if (wait) throw new Error(`Too many requests from your account. Try again in ${Math.ceil(wait / 60)} min.`);
+}
+
+export const resetProxyPasswordAction = guarded(async function resetProxyPasswordAction(proxyId: string) {
+  const userId = await getClientUserId();
+  credentialPace(userId);
+  const id = String(proxyId);
+  try {
+    const r = await changeClientPassword(id, userId);
+    return { ok: true, cut: r.cut, hadLink: r.hadLink, linkDead: r.linkDead };
+  } finally {
+    // The page shows the stored values and the changes left, whatever happened.
+    revalidatePath(`/proxies/${id}`);
+    revalidatePath('/proxies');
+  }
+});
+
+export const resetProxyLinkAction = guarded(async function resetProxyLinkAction(proxyId: string) {
+  const userId = await getClientUserId();
+  credentialPace(userId);
+  const id = String(proxyId);
+  try {
+    await changeClientLink(id, userId);
+    return { ok: true };
+  } finally {
+    revalidatePath(`/proxies/${id}`);
+    revalidatePath('/proxies');
+  }
 });
 
 export const updateAutoRotateAction = guarded(async function updateAutoRotateAction(proxyId: string, minutes: number) {

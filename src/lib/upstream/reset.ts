@@ -10,6 +10,7 @@ import {
 import { probeProxy } from '../proxy-probe';
 import { probeColumns, probeFailText, mapPool } from '../probe-rules';
 import * as X from './xgodo';
+import { credBusy } from '../credential-rules';
 
 /** state: done = reset finished · waiting = the provider steps are done, the
  *  proxy has not answered a test request yet · failed = this attempt failed · none = no
@@ -29,6 +30,7 @@ const FIELDS = {
   id: true, username: true, rotationUrl: true, status: true, health: true,
   upstreamResetPending: true, upstreamResetReturn: true, upstreamResetStep: true, upstreamResetManual: true,
   upstreamResetAttempts: true, upstreamResetClaimedAt: true, upstreamResetError: true, upstreamDeviceId: true,
+  credentialChangeAt: true,
 } as const;
 
 /** The run no longer owns the proxy (an admin closed the reset, a new release
@@ -72,6 +74,11 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     // The lease holds for everybody, an admin's Retry included: two runs must
     // never talk to the provider about the same proxy at the same time.
     if (resetLeased(p, now.getTime())) return out('running');
+    // The client's own password or link change is still talking to the
+    // provider (it started before the rental ended). Its result must be
+    // saved first, or this run would change a value that is about to be
+    // replaced. It ends or expires within CRED_BUSY_MS; the next run goes on.
+    if (credBusy(p.credentialChangeAt, now.getTime())) return out('skipped', { message: "The client's own password or link change is still finishing. Try again in a minute." });
     if (!opts.force && (p.upstreamResetManual || !resetDue(p, now.getTime()))) return out('skipped');
 
     const claim = await prisma.proxy.updateMany({
@@ -124,7 +131,8 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
         } else if (s === 'link') {
           // Changing a link kills the old one at once. A link that another
           // proxy also has saved is somebody's mistake: stop before it dies.
-          const twin = await prisma.proxy.findFirst({ where: { rotationUrl: p.rotationUrl, id: { not: proxyId } }, select: { id: true } });
+          // By link id: the same link may be saved in another spelling.
+          const twin = await prisma.proxy.findFirst({ where: { rotationUrl: { contains: linkId, mode: 'insensitive' }, id: { not: proxyId } }, select: { id: true } });
           if (twin) throw new FinalError(`${RESET_COPY.sharedLink} (${twin.id}). A rotation link belongs to one phone; the system did not change it. Save the right link on each proxy with Edit, then press Retry.`);
           let link: { id: string; url: string; deviceId: string | null };
           try { link = await X.rotateLink(linkId); }

@@ -62,10 +62,9 @@ export function RegisterForm({ orderLine }: { orderLine: string | null }) {
 
   const checks = passwordChecklist(password);
   const Check = ({ ok, label }: { ok: boolean; label: string }) => (
-    <span style={{ color: ok ? 'var(--success)' : 'var(--muted)', fontSize: 11.5, marginRight: 12 }}>
-      {ok ? '✓' : '·'} {label}
-    </span>
+    <span style={{ color: ok ? 'var(--success)' : 'var(--muted)' }}>{ok ? '✓ ' : ''}{label}</span>
   );
+  const Dot = () => <span aria-hidden="true" style={{ color: 'var(--muted)' }}>·</span>;
 
   return (
     <div className="auth-card">
@@ -88,9 +87,11 @@ export function RegisterForm({ orderLine }: { orderLine: string | null }) {
         <div className="form-row">
           <label className="form-label">Password</label>
           <input className="form-input" type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} />
-          <div style={{ marginTop: 6 }}>
-            <Check ok={checks.length} label="8+ characters" />
-            <Check ok={checks.upper} label="Uppercase letter" />
+          {/* Centred under the field (equal space left and right), as far from
+              it as the label is; the two dots sit at one gap from the words. */}
+          <div className="pw-rules">
+            <Check ok={checks.length} label="8+ characters" /><Dot />
+            <Check ok={checks.upper} label="Uppercase letter" /><Dot />
             <Check ok={checks.digit} label="Digit" />
           </div>
         </div>

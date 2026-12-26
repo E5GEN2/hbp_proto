@@ -2770,6 +2770,8 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 .auth-subtitle { font: 400 12.5px/1.5 var(--font-sans); color: var(--muted); margin-top: -10px; }
 .auth-form { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
 .form-row { display: flex; flex-direction: column; gap: 6px; }
+/* Password rules under the field on the sign-up form. */
+.pw-rules { display: flex; justify-content: center; align-items: baseline; flex-wrap: wrap; gap: 0 8px; font-size: 11.5px; line-height: 1.2; }
 /* Field labels match the canon (client-panel.html): small-caps, tracked, muted —
    not the app-wide sentence-case .form-label. Scoped to .auth-card so the shared
    global label style elsewhere is untouched. */

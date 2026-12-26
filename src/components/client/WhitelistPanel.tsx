@@ -50,12 +50,13 @@ export function WhitelistPanel({
       <div className="panel-header">
         <span className="panel-title">
           IP whitelist <span className="mono" style={{ marginLeft: 6, color: 'var(--muted)' }}>{entries.length}/{WHITELIST_MAX}</span>
-          {available && <span className={`chip ${on ? 'success' : 'muted'}`} style={{ marginLeft: 8, verticalAlign: 'middle' }}>{on ? 'On' : 'Off'}</span>}
+          {(available || on) && <span className={`chip ${on ? 'success' : 'muted'}`} style={{ marginLeft: 8, verticalAlign: 'middle' }}>{on ? 'On' : 'Off'}</span>}
         </span>
         {available && !full && <button className="panel-action" onClick={() => setOpen(true)}>+ Add IP</button>}
       </div>
       <div className="t-note" style={{ padding: '10px 20px 0' }}>
-        {!available ? WHITELIST_COPY.notAvailable : on ? WHITELIST_COPY.on : WHITELIST_COPY.off}
+        {on ? WHITELIST_COPY.on : available ? WHITELIST_COPY.off : WHITELIST_COPY.notAvailable}
+        {on && !available ? ' New addresses cannot be added right now.' : ''}
       </div>
       {entries.length === 0 ? (
         <div className="empty" style={{ padding: '24px 20px' }}>
@@ -67,7 +68,7 @@ export function WhitelistPanel({
             <div key={e.id} className="whitelist-row">
               <span className="widget-dot success" />
               <span className="whitelist-ip">{e.ip}{e.ip === myIp ? <span className="muted" style={{ marginLeft: 8 }}>this device</span> : null}</span>
-              <button className="row-icon-btn danger" disabled={pending || !available} title="Remove" onClick={() => remove(e.ip)}>
+              <button className="row-icon-btn danger" disabled={pending} title="Remove" onClick={() => remove(e.ip)}>
                 <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
               </button>
             </div>

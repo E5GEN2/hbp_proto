@@ -147,6 +147,9 @@ export async function requireEmptyProviderWhitelist(proxyId: string, need: 'rele
   const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: { username: true, status: true, upstreamResetPending: true, _count: { select: { assignments: { where: { releasedAt: null } } } } } });
   if (!p || p._count.assignments > 0) return;
   if (need === 'released' ? p.status !== 'RELEASED' : !p.upstreamResetPending) return;
+  // Without the token the portal cannot ask Xgodo at all. Closing a reset by
+  // hand is then the admin's manual work, the provider's whitelist included
+  // (stated limit; production runs with the token).
   let n: number;
   try { n = await clearProviderWhitelist(p.username); }
   catch (e) { throw new Error(`The previous client's IP whitelist at Xgodo could not be read or removed (${why(e)}). Listed addresses connect without the password, so the proxy cannot be handed on yet. Try again in a minute.`); }
@@ -157,9 +160,19 @@ export async function requireEmptyProviderWhitelist(proxyId: string, need: 'rele
  *  The rows were deleted inside the suspension; this removes the provider's
  *  entries at once. A failure is logged — the sweep repeats it. */
 export async function clearWhitelistsNow(proxies: { id: string; username: string }[], reason: string): Promise<void> {
-  for (const p of proxies) {
+  const mine = proxies.filter(p => isXgodoLogin(p.username));
+  if (mine.length === 0 || !X.xgodoConfigured()) return;
+  // One read tells which proxies have a list at all. The step has one time
+  // limit and stops at the first provider failure: the sweep does the rest.
+  const until = Date.now() + 20_000;
+  let sizes: Map<string, number | undefined>;
+  try { sizes = new Map((await X.listConnections()).map(c => [c.connectionId, c.whitelistCount])); }
+  catch (e) { await log(null, 'PROXY.WHITELIST_FAILED', mine[0].id, `${reason}: Xgodo could not be asked for the whitelists (${why(e)}) · the next sweep removes them`); return; }
+  for (const p of mine) {
+    if (!sizes.has(p.username) || sizes.get(p.username) === 0) continue;
+    if (Date.now() > until) { await log(null, 'PROXY.WHITELIST_FAILED', p.id, `${reason}: no time left to remove the whitelist at Xgodo · the next sweep removes it`); continue; }
     try { const n = await clearProviderWhitelist(p.username); if (n > 0) await log(null, 'PROXY.WHITELIST_SYNC', p.id, `${reason}: ${n} whitelist ${n === 1 ? 'entry' : 'entries'} removed at Xgodo`); }
-    catch (e) { await log(null, 'PROXY.WHITELIST_FAILED', p.id, `${reason}: the whitelist at Xgodo could not be removed (${why(e)}) · the next sweep removes it`); }
+    catch (e) { await log(null, 'PROXY.WHITELIST_FAILED', p.id, `${reason}: the whitelist at Xgodo could not be removed (${why(e)}) · the next sweep removes it`); return; }
   }
 }
 

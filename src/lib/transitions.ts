@@ -715,6 +715,11 @@ export async function suspendOrder({ orderId, actor, reason }: { orderId: string
     // renewal path takes): a suspend racing one of them must read the
     // committed state, not a stale snapshot it then overwrites (review find:
     // lost update — a just-ended order re-labelled SUSPENDED with 0 proxies).
+    // Before it, the proxy rows the order holds, in id order: the suspension
+    // removes their IP whitelists under the lock a whitelist change takes, and
+    // proxy-then-order is the lock order of mark faulty / mark healthy.
+    const lockIds = (await tx.assignment.findMany({ where: { orderId, releasedAt: null }, select: { proxyId: true } })).map(a => a.proxyId).sort();
+    for (const id of lockIds) await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${id} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
     const ord = await tx.order.findUnique({
       where: { id: orderId },
@@ -762,15 +767,18 @@ export async function suspendOrder({ orderId, actor, reason }: { orderId: string
     // (proxy rows locked in id order — the lock a whitelist change takes, so
     // an add in flight cannot store a row after this delete)
     const heldIds = held.map(h => h.proxy.id).sort();
-    for (const id of heldIds) await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${id} FOR UPDATE`;
+    for (const id of heldIds) if (!lockIds.includes(id)) await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${id} FOR UPDATE`;
     const wl = await tx.proxyWhitelist.deleteMany({ where: { proxyId: { in: heldIds } } });
-    whitelistToClear.push(...held.map(h => h.proxy)); // always: a provider entry may exist without a row
+    // A mark the release reads: if the provider cannot be cleared right now and
+    // the order ends before a sweep did it, the proxy still goes through the reset.
+    if (wl.count > 0) await tx.proxy.updateMany({ where: { id: { in: heldIds } }, data: { whitelistChangedAt: new Date() } });
+    whitelistToClear.push(...held.map(h => h.proxy)); // every held proxy: a provider entry may exist without a row
     await log(tx, actor.id, 'ORDER.SUSPEND', 'ORDER', orderId, `Suspended · ${reason} · creds hidden from client — ROTATE proxy password + IP-rotation link on the upstream manually`
       + (wl.count > 0 ? ` · the client's IP whitelist (${wl.count} ${wl.count === 1 ? 'entry' : 'entries'}) was removed` : ''));
     return { ok: true };
   });
-  await clearWhitelistsNow(whitelistToClear, `Order ${orderId} suspended`);
   for (const e of emailOutbox) await sendEmail(e);
+  await clearWhitelistsNow(whitelistToClear, `Order ${orderId} suspended`);
   return result;
 }
 

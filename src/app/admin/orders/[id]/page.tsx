@@ -1,3 +1,4 @@
+import { cancelLeavesRefundQuestion } from '@/lib/refund-rules';
 import type { ReactNode } from 'react';
 import { requireAdmin } from '@/lib/require-admin';
 import Link from 'next/link';
@@ -74,7 +75,9 @@ export default async function AdminOrderDetail(props: { params: Promise<{ id: st
   // Assign at qtyNeeded=0 (all slots filled but one FAULTY → PNP preserved by
   // the reconciler) — that case wants Replace, not Assign.
   const showAssign = qtyNeeded > 0 && isPaidSet;
-  const wasPaid = order.paymentStatus === 'PAID' || order.paymentStatus === 'CONFIRMED';
+  // The same rule the server uses on cancel (refund-rules.ts): no refund
+  // question when the newest received payment is already refunded.
+  const wasPaid = cancelLeavesRefundQuestion(order.paymentStatus === 'PAID' || order.paymentStatus === 'CONFIRMED', order.payments);
 
   // Live clock + per-tier grace, shared by the provisioning strip, the
   // time-horizon chip and the End-order gate below.

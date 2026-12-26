@@ -3,7 +3,9 @@ import { useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
+import { ConfirmAction } from '@/components/ui/ConfirmAction';
 import { markPaidAction } from '@/lib/ui-actions/admin-actions';
+import { bulkConfirmImpact } from '@/lib/payment-bulk-rules';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
 
@@ -44,21 +46,26 @@ export function PaymentsBulkTable({ payments }: { payments: Row[] }) {
   const sel = payments.filter(p => selected.has(p.id));
   const canConfirm = sel.length > 0 && sel.every(p => CONFIRMABLE.has(p.status));
 
-  function confirmSelected() {
-    start(async () => {
+  // Money action on many rows: the admin reads what will happen first
+  // (ODT-020). The dialog keeps the list it was opened with.
+  const [ask, setAsk] = useState<Row[] | null>(null);
+
+  function confirmSelected(rows: Row[]) {
+    return new Promise<void>(resolve => start(async () => {
       let ok = 0, failed = 0;
       // Keep the first real reason: MarkPaid can now hard-refuse (e.g. the
       // order was cancelled), and "1 failed" with no explanation left the
       // admin guessing (re-review C9).
       let firstErr = '';
-      for (const p of sel) {
+      for (const p of rows) {
         try { await markPaidAction(p.id, 'bulk-confirm'); ok++; }
         catch (e: any) { failed++; if (!firstErr) firstErr = `${p.id}: ${e?.message ?? 'failed'}`; }
       }
-      toast(`Confirmed · ${ok}/${sel.length} done${failed ? ` · ${failed} failed` : ''}`, firstErr, failed ? 'warning' : 'success');
+      toast(`Confirmed · ${ok}/${rows.length} done${failed ? ` · ${failed} failed` : ''}`, firstErr, failed ? 'warning' : 'success');
       clear();
       router.refresh();
-    });
+      resolve();
+    }));
   }
 
   return (
@@ -66,10 +73,20 @@ export function PaymentsBulkTable({ payments }: { payments: Row[] }) {
       <div className={`bulk-bar ${selected.size > 0 ? 'visible' : ''}`}>
         <span className="bulk-count">{selected.size} selected</span>
         <div className="bulk-actions">
-          {canConfirm && <button className="btn sm primary" disabled={pending} onClick={confirmSelected}>Confirm payment</button>}
+          {canConfirm && <button className="btn sm primary" disabled={pending} onClick={() => setAsk(sel)}>Confirm payment</button>}
           <button className="btn sm" onClick={clear}>Clear</button>
         </div>
       </div>
+
+      <ConfirmAction
+        open={!!ask} onClose={() => setAsk(null)}
+        title={ask ? `Confirm ${ask.length} ${ask.length === 1 ? 'payment' : 'payments'} as paid?` : ''}
+        entityLabel="Payments · bulk confirm"
+        message="Each payment is marked as received in full, without a check at the payment provider."
+        impact={ask ? bulkConfirmImpact(ask, money) : []}
+        confirmLabel={ask ? `Confirm ${ask.length} ${ask.length === 1 ? 'payment' : 'payments'}` : 'Confirm'} confirmTone="danger"
+        onConfirm={async () => { if (ask) await confirmSelected(ask); }}
+      />
 
       <div className="table-wrap">
         <table className="dt" style={{ minWidth: 1170 }}>

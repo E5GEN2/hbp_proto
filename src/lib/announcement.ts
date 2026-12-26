@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { coerceMotionSec } from '@/lib/promo-motion';
 
 // Admin-managed marketing announcement (the nav promo on /marketing).
 // Stored in SystemSetting key 'marketing.announcement' as JSON — no schema migration.
@@ -13,7 +14,11 @@ export type Announcement = {
   text: string;
   href: string;
   variant: AnnouncementVariant;
+  /** Seconds between two runs of the text motion on the public site (the
+   *  nav promo line and the trial banner). 0 = no motion. */
+  motionSec: number;
 };
+
 
 // Default reproduces the design's nav promo verbatim.
 export const DEFAULT_ANNOUNCEMENT: Announcement = {
@@ -21,6 +26,7 @@ export const DEFAULT_ANNOUNCEMENT: Announcement = {
   text: '5% off the 90‑days plan',
   href: '#plans',
   variant: 'promo',
+  motionSec: 0,
 };
 
 // Normalize a raw SystemSetting JSON value (or anything) into a valid Announcement,
@@ -35,6 +41,7 @@ export function coerceAnnouncement(value: unknown): Announcement {
     variant: (['promo', 'info', 'warning'] as const).includes(v.variant as AnnouncementVariant)
       ? (v.variant as AnnouncementVariant)
       : DEFAULT_ANNOUNCEMENT.variant,
+    motionSec: coerceMotionSec(v.motionSec),
   };
 }
 
@@ -58,8 +65,8 @@ export function renderPromoHtml(a: Announcement): string {
   if (!a.enabled || !a.text.trim()) return '';
   const href = a.href.trim() || '#plans';
   return (
-    `<a class="nav__promo" href="${esc(href)}">` +
-    `<span style="color: ${VARIANT_COLOR[a.variant]}; font-weight: 600">${esc(a.text)}</span>` +
+    `<a class="nav__promo" href="${esc(href)}"${a.motionSec > 0 ? ` data-promo-motion="${a.motionSec}"` : ''}>` +
+    `<span class="promo-fx" style="color: ${VARIANT_COLOR[a.variant]}; font-weight: 600">${esc(a.text)}</span>` +
     `<span class="arr">→</span>` +
     `</a>`
   );

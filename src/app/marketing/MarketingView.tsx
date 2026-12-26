@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef } from 'react';
+import { startPromoMotion } from '@/lib/promo-motion';
 
 // Renders the ported marketing markup and re-attaches the design's only piece of
 // JS: the Privacy/Terms <dialog> open/close behaviour (the source <script> can't run
@@ -35,6 +36,9 @@ export function MarketingView({ html }: { html: string }) {
       link.addEventListener('click', onClick);
       cleanups.push(() => link.removeEventListener('click', onClick));
     });
+
+    // Promo lines that move every N seconds (Settings → Site banner).
+    cleanups.push(startPromoMotion(root));
 
     root.querySelectorAll<HTMLDialogElement>('.legal-modal').forEach((d) => {
       const body = d.querySelector<HTMLElement>('.legal-modal__body');

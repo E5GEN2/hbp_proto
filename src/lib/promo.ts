@@ -127,12 +127,22 @@ const escHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').re
 /** The public-site rail (landing, Plans section under the cards). Markup only — styles are `.promo-rail*` in
  *  globals.css. No close button (owner decision 2026-12-26): the rail leaves
  *  only when the offer does. */
-export function renderPromoRailHtml(p: ActivePromo): string {
+/** The phone of the "Physical devices" block of the landing, drawn for the
+ *  dark rail: body in the rail's text colour, signal bars in gold. */
+export const PROMO_PHONE_SVG =
+  '<svg class="promo-rail__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="15" y="6" width="20" height="36" rx="3"></rect><line x1="21" y1="38" x2="29" y2="38"></line>' +
+  '<g stroke="#B58A4A" stroke-width="1.6"><line x1="6" y1="22" x2="6" y2="26"></line><line x1="9" y1="20" x2="9" y2="26"></line><line x1="12" y1="17" x2="12" y2="26"></line></g></svg>';
+
+/** `motionSec` > 0 = the text moves every that many seconds (Settings → Site banner). */
+export function renderPromoRailHtml(p: ActivePromo, motionSec = 0): string {
   const id = escHtml(p.planId);
+  const motion = motionSec > 0 ? ` data-promo-motion="${Math.floor(motionSec)}"` : '';
   return (
-    `<div class="promo-rail promo-rail--plans" data-promo-rail="${id}" role="region" aria-label="Trial offer">` +
+    `<div class="promo-rail promo-rail--plans" data-promo-rail="${id}"${motion} role="region" aria-label="Trial offer">` +
     `<span class="promo-rail__tag">Trial</span>` +
-    `<span class="promo-rail__text"><span class="promo-rail__long">${escHtml(p.text)}</span><span class="promo-rail__short">${escHtml(p.termLabel)}</span></span>` +
+    PROMO_PHONE_SVG +
+    `<span class="promo-rail__text"><span class="promo-rail__long promo-fx">${escHtml(p.text)}</span><span class="promo-rail__short promo-fx">${escHtml(p.termLabel)}</span></span>` +
     `<b class="promo-rail__price">— ${escHtml(p.price)}</b>` +
     `<a class="promo-rail__cta" href="${escHtml(promoGuestHref(p.planId))}"><span class="promo-rail__long">Start trial</span><span class="promo-rail__short">Start</span> <span class="arr">→</span></a>` +
     `</div>`

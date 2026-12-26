@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
 import { saveAnnouncementAction } from '@/lib/ui-actions/settings-actions';
 import type { Announcement, AnnouncementVariant } from '@/lib/announcement';
+import { MOTION_SECONDS } from '@/lib/promo-motion';
 import { SettingsSection, SwitchRow, SaveBar } from './SettingsKit';
 
 const PREVIEW_COLOR: Record<AnnouncementVariant, string> = {
@@ -21,10 +22,10 @@ export function AnnouncementForm({ initial }: { initial: Announcement }) {
   const [s, setS] = useState<Announcement>(initial);
   // After a save the server sends the stored value; show it.
   // Keyed on the values — the page passes a new object on every refresh.
-  const { enabled: iE, text: iT, href: iH, variant: iV } = initial;
-  useEffect(() => { setS({ enabled: iE, text: iT, href: iH, variant: iV }); }, [iE, iT, iH, iV]);
+  const { enabled: iE, text: iT, href: iH, variant: iV, motionSec: iM } = initial;
+  useEffect(() => { setS({ enabled: iE, text: iT, href: iH, variant: iV, motionSec: iM }); }, [iE, iT, iH, iV, iM]);
   const [pending, start] = useTransition();
-  const dirty = (['enabled', 'text', 'href', 'variant'] as const).some(k => s[k] !== initial[k]);
+  const dirty = (['enabled', 'text', 'href', 'variant', 'motionSec'] as const).some(k => s[k] !== initial[k]);
 
   function save() {
     start(async () => {
@@ -67,6 +68,17 @@ export function AnnouncementForm({ initial }: { initial: Announcement }) {
             { value: 'warning', label: 'Highlight (gold)' },
           ]}
         />
+      </div>
+
+      <div className="form-field">
+        <div className="form-label">Text motion</div>
+        <FormSelect
+          value={String(s.motionSec)}
+          onChange={v => setS({ ...s, motionSec: Number(v) })}
+          placeholder={null}
+          options={MOTION_SECONDS.map(n => ({ value: String(n), label: n === 0 ? 'Off' : `Every ${n} seconds` }))}
+        />
+        <div className="t-note" style={{ marginTop: 6 }}>A light sweep and a short move of the text, to draw the eye. It runs on this banner and on the trial banner (Plans section, sign-in pages). Off for visitors who asked their system to reduce motion.</div>
       </div>
 
       <div className="form-field full">

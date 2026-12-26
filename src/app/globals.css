@@ -3011,20 +3011,61 @@ button.toggle-v2:disabled { cursor: wait; opacity: .55; }
 .promo-rail__cta .arr { transition: transform .2s var(--pr-ease); }
 .promo-rail__cta:hover .arr { transform: translateX(3px); }
 .promo-rail__cta:focus-visible { outline: 2px solid var(--pr-gold); outline-offset: 2px; }
-/* Landing, Plans section: full width of the card grid, one card gap below it
-   (.mkt #plans .plans { gap: 14px }). Above the decorative grid fragment. */
+/* The phone of "Physical devices" (.diff__icon), between the tag and the text. */
+.promo-rail__icon { flex: none; width: 24px; height: 24px; color: var(--pr-bg); margin: 0 -4px 0 -2px; }
+/* Landing, Plans section: full width of the card grid. Above the decorative
+   grid fragment. Measured against the section's own elements (1440 px):
+   - space above = section head → cards (.section__head margin-bottom: 48px);
+   - right inset of the button = a plan card's (1px border + 20px padding = 21 px);
+   - the button is as wide as a card's "Buy now" (.plan__cta .btn): one card
+     column, (grid - 2×14) / 3 - 42.
+   The height stays the slim rail's (owner decision 2026-12-26). */
 .promo-rail--plans { max-width: none; margin: 14px 0 0; position: relative; z-index: 1; }
+@media (min-width: 901px) {
+  .promo-rail--plans { margin-top: 48px; padding-right: 20px; }
+  .promo-rail--plans a.promo-rail__cta { flex: 0 0 calc((100% - 112px) / 3); box-sizing: border-box; }
+}
+
+/* ── Text motion (Settings → Site banner → Text motion) ──────────────────────
+   lib/promo-motion.ts puts .promo-fx-run on a line for one run. The text
+   gets a gold light that crosses it once and a short move to the right and
+   back; on the trial banner the price swells for a moment and the arrow
+   steps forward. */
+/* The image is 3× the text box, so every position from 100% to 0% keeps the
+   text fully painted; the light band starts left of the box and ends right of it. */
+@keyframes promo-fx-shine { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+@keyframes promo-fx-nudge { 0%, 100% { transform: translateX(0); } 28% { transform: translateX(7px); } 62% { transform: translateX(-2px); } }
+@keyframes promo-fx-pop { 0%, 100% { transform: scale(1); } 40% { transform: scale(1.14); } }
+@keyframes promo-fx-step { 0%, 100% { transform: translateX(0); } 45% { transform: translateX(5px); } }
+.promo-fx { display: inline-block; }
+/* An inline-block is cut, not ended with "…", by its parent: the box itself
+   carries the ellipsis of .promo-rail__text. */
+.promo-rail__text .promo-fx { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.promo-rail__short.promo-fx { display: none; }
+.promo-fx-run .promo-fx {
+  background-image: linear-gradient(100deg, currentColor 0%, currentColor 40%, #F0D6A3 50%, currentColor 60%, currentColor 100%);
+  background-size: 300% 100%; background-repeat: no-repeat;
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  animation: promo-fx-shine 1.5s cubic-bezier(.22,.61,.36,1) both, promo-fx-nudge 1.5s cubic-bezier(.22,.61,.36,1) both;
+}
+.promo-fx-run .promo-rail__price { display: inline-block; animation: promo-fx-pop 1.5s cubic-bezier(.22,.61,.36,1) both; }
+.promo-fx-run .arr { display: inline-block; animation: promo-fx-step 1.5s cubic-bezier(.22,.61,.36,1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .promo-fx-run .promo-fx, .promo-fx-run .promo-rail__price, .promo-fx-run .arr { animation: none; background-image: none; -webkit-text-fill-color: currentColor; }
+}
 /* Sign-in pages: same row geometry as .auth-topbar */
 .auth-promo { width: min(1240px, 100% - 112px); margin: 0 auto; }
 @media (max-width: 920px) { .auth-promo { width: min(1240px, 100% - 48px); } }
 @media (max-width: 820px) {
   .promo-rail { margin-top: 8px; gap: 10px; padding: 5px 6px 5px 12px; }
   .promo-rail--plans { margin-top: 14px; }
-  .promo-rail__long { display: none; }
-  .promo-rail__short { display: inline; }
+  .promo-rail__long, .promo-rail__long.promo-fx { display: none; }
+  .promo-rail__short, .promo-rail__short.promo-fx { display: inline-block; }
   .promo-rail a.promo-rail__cta { padding: 8px 14px; }
   .promo-rail__price { margin-left: -6px; }
 }
+/* Smallest phones: the term label needs the icon's place. */
+@media (max-width: 359px) { .promo-rail__icon { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   .promo-rail__cta, .promo-rail__cta .arr { transition: none; }
 }

@@ -541,6 +541,8 @@ model Proxy {
   trafficTriedAt      DateTime?
   trafficError        String?
   trafficDeviceId     String? // the phone the stored days were read from
+  // Client IP whitelist: time of the last change (lib/proxy-whitelist.ts)
+  whitelistChangedAt  DateTime?
   trafficDays         ProxyTrafficDay[]
 
   assignments       Assignment[]

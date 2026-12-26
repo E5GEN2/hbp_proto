@@ -30,6 +30,7 @@ import { resolveDepositCredit } from './deposit-received';
 import { releaseProxyRow, upstreamResetOnInTx, passwordHash } from './upstream/release';
 import { releasedProxyData, resetDoneData, RESET_COPY, RESET_STEPS, xgodoRef, xgodoLinkId, resetLeased, manualOptions, needsResetBeforePool, xgodoLinkShapeError } from './upstream/reset-rules';
 import { xgodoConfigured } from './upstream/xgodo';
+import { requireEmptyProviderWhitelist, clearWhitelistsNow } from './proxy-whitelist';
 import { endOrderNowGate, endOrderPlan, endOrderClientNotice, END_ORDER_NOW_STATUSES, END_ORDER_REASON_MAX } from './end-order';
 import bcrypt from 'bcryptjs';
 import type { Prisma, LogObjectType, NotificationKind, OrderException } from '@/generated/prisma/client';
@@ -708,11 +709,17 @@ export async function declineRefundRequest({ orderId, actor, reason }: { orderId
 
 export async function suspendOrder({ orderId, actor, reason }: { orderId: string; actor: Actor; reason: string }) {
   const emailOutbox: { to: string; subject: string; html: string; text?: string }[] = [];
+  const whitelistToClear: { id: string; username: string }[] = [];
   const result = await prisma.$transaction(async tx => {
     // Order row FIRST (family A — the lock End order now / Extend / every
     // renewal path takes): a suspend racing one of them must read the
     // committed state, not a stale snapshot it then overwrites (review find:
     // lost update — a just-ended order re-labelled SUSPENDED with 0 proxies).
+    // Before it, the proxy rows the order holds, in id order: the suspension
+    // removes their IP whitelists under the lock a whitelist change takes, and
+    // proxy-then-order is the lock order of mark faulty / mark healthy.
+    const lockIds = (await tx.assignment.findMany({ where: { orderId, releasedAt: null }, select: { proxyId: true } })).map(a => a.proxyId).sort();
+    for (const id of lockIds) await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${id} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
     const ord = await tx.order.findUnique({
       where: { id: orderId },
@@ -747,16 +754,31 @@ export async function suspendOrder({ orderId, actor, reason }: { orderId: string
       emailOutbox.push({ to: ord.client.email, ...incidentEmail(
         `Order ${orderId} suspended`,
         [`Your order <strong>${orderId}</strong> was suspended by the operator: ${escapeHtml(reason)}.`,
-         'Proxy access is withdrawn while the order is suspended — contact support if this is unexpected.'],
+         'Proxy access is withdrawn while the order is suspended — contact support if this is unexpected. IP whitelist entries of its proxies were removed.'],
         `/orders/${orderId}`, 'View order') });
     }
     // Client creds are hidden on suspend, but the proxy stays bound and the
     // client may have copied them — record the standing manual-rotation duty
     // (no upstream auto-rotation). Surfaced on the admin order page + modal.
-    await log(tx, actor.id, 'ORDER.SUSPEND', 'ORDER', orderId, `Suspended · ${reason} · creds hidden from client — ROTATE proxy password + IP-rotation link on the upstream manually`);
+    // The client's IP whitelists go with the access: a listed address connects
+    // without the password, so the manual password change would not cut it.
+    // The rows are deleted here; the provider's entries right after the commit.
+    const held = await tx.assignment.findMany({ where: { orderId, releasedAt: null }, select: { proxy: { select: { id: true, username: true } } } });
+    // (proxy rows locked in id order — the lock a whitelist change takes, so
+    // an add in flight cannot store a row after this delete)
+    const heldIds = held.map(h => h.proxy.id).sort();
+    for (const id of heldIds) if (!lockIds.includes(id)) await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${id} FOR UPDATE`;
+    const wl = await tx.proxyWhitelist.deleteMany({ where: { proxyId: { in: heldIds } } });
+    // A mark the release reads: if the provider cannot be cleared right now and
+    // the order ends before a sweep did it, the proxy still goes through the reset.
+    if (wl.count > 0) await tx.proxy.updateMany({ where: { id: { in: heldIds } }, data: { whitelistChangedAt: new Date() } });
+    whitelistToClear.push(...held.map(h => h.proxy)); // every held proxy: a provider entry may exist without a row
+    await log(tx, actor.id, 'ORDER.SUSPEND', 'ORDER', orderId, `Suspended · ${reason} · creds hidden from client — ROTATE proxy password + IP-rotation link on the upstream manually`
+      + (wl.count > 0 ? ` · the client's IP whitelist (${wl.count} ${wl.count === 1 ? 'entry' : 'entries'}) was removed` : ''));
     return { ok: true };
   });
   for (const e of emailOutbox) await sendEmail(e);
+  await clearWhitelistsNow(whitelistToClear, `Order ${orderId} suspended`);
   return result;
 }
 
@@ -872,7 +894,7 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
     // on releasedAt: a concurrent release (sweep 1b at grace end, a per-proxy
     // admin Release) is never double-stamped.
     let released = 0;
-    let resetHeld = false;
+    let resetHeld = false; let heldN = 0; // per proxy: one that had an IP whitelist is held even with the switch off
     for (const a of ord.assignments) {
       const r = await tx.assignment.updateMany({
         where: { id: a.id, releasedAt: null },
@@ -882,7 +904,7 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
       });
       if (r.count === 0) continue;
       released++;
-      resetHeld = (await releaseProxyRow(tx, a.proxyId, now, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(now, false, true)! })).resetPending;
+      if ((await releaseProxyRow(tx, a.proxyId, now, { toPool: true, health: 'HEALTHY', offData: releasedProxyData(now, false, true)! })).resetPending) { resetHeld = true; heldN++; }
     }
     // Post-wait truth (review find): the guarded releases above may have waited
     // on a concurrent sweep 1b / per-proxy Release that closed every row first
@@ -932,7 +954,9 @@ export async function endOrderNow({ orderId, actor, reason }: { orderId: string;
       + (plan.rotationDuty && released > 0 ? ' · ROTATE proxy password + IP-rotation link on the upstream manually (duty carried over from the suspension)' : ''));
     if (released > 0) {
       await log(tx, actor.id, 'ORDER.RELEASE', 'ORDER', orderId,
-        resetHeld
+        resetHeld && heldN < released
+          ? `Released ${released} proxies · ended by admin · ${heldN} held out of the pool until the credential reset at the provider, ${released - heldN} returned to the pool`
+          : resetHeld
           ? `Released ${released} ${released === 1 ? 'proxy' : 'proxies'} · ended by admin · held out of the pool until the credential reset at the provider`
           : `Released ${released} ${released === 1 ? 'proxy' : 'proxies'} to pool · ended by admin · credentials/IP rotation markers stamped`);
     }
@@ -1683,6 +1707,7 @@ async function queueResetIfNeeded(
 // RELEASED → AVAILABLE. Same security-reset markers cancelOrder stamps when it
 // returns proxies to pool: the next client must never inherit live credentials.
 export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; actor: Actor }) {
+  await requireEmptyProviderWhitelist(proxyId, 'released'); // no address of the previous client may stay listed at the provider
   return prisma.$transaction(async tx => {
     const proxy = await tx.proxy.findUnique({ where: { id: proxyId } });
     if (!proxy) throw new Error('Proxy not found');
@@ -1725,6 +1750,9 @@ export async function returnProxyToPool({ proxyId, actor }: { proxyId: string; a
 //   closed and the proxy STAYS released — its sessions may be open. The admin
 //   checks it, then returns it to the pool.
 export async function confirmManualUpstreamReset({ proxyId, actor, kind = 'confirm' }: { proxyId: string; actor: Actor; kind?: 'confirm' | 'override' }) {
+  // A reset closed by hand skips the system's steps, the whitelist removal
+  // included: it is done here, or the close is refused.
+  await requireEmptyProviderWhitelist(proxyId, 'reset');
   return prisma.$transaction(async tx => {
     const proxy = await tx.proxy.findUnique({ where: { id: proxyId } });
     if (!proxy) throw new Error('Proxy not found');

@@ -211,8 +211,9 @@ export const checkProxyHealthAction = guarded(async function checkProxyHealthAct
   const id = String(proxyId);
   // A proxy in a credential reset is tested by the reset itself (its
   // password is changing; the banner on its page has "Test now").
-  const open = await prisma.proxy.findUnique({ where: { id }, select: { upstreamResetPending: true } });
+  const open = await prisma.proxy.findUnique({ where: { id }, select: { upstreamResetPending: true, _count: { select: { whitelist: true } } } });
   if (!open) throw new Error('Proxy not found');
+  if (open._count.whitelist > 0) throw new Error('The client turned the IP whitelist on for this proxy. Xgodo refuses every address that is not on the list, so the portal cannot send a test request through it.');
   if (open.upstreamResetPending) throw new Error('A credential reset is open for this proxy. The reset runs its own test before the proxy returns to the pool.');
   if (hitRateLimit(`probe:admin:${id}`, 1, 5_000)) throw new Error('This proxy was checked a moment ago. Try again in a few seconds.');
   const c = await checkProxy(id);

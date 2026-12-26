@@ -99,18 +99,20 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     // Before anything changes: the proxy must be resettable to the end. The
     // connection must exist and be on a phone (the IP change that cuts the
     // sessions works on the phone), and the proxy must have a rotation link.
-    // Then the previous client's allowed IPs at the provider are removed.
     // All of it is safe to repeat.
     let linkId = '';
     if (ref && !allDone) {
       inTime();
       const conn = (opts.connections ?? await X.listConnections()).find(c => c.connectionId === ref.connectionId);
       if (!conn) throw new FinalError(`Xgodo has no connection ${ref.connectionId} on this account.`);
+      // First of all the previous client's allowed IPs go: a listed address
+      // connects without the password, so nothing below cuts it. This needs
+      // only the connection, so it also runs when the reset stops right after.
+      inTime();
+      for (const ip of await X.listWhitelist(ref.connectionId)) { inTime(); await X.removeWhitelist(ref.connectionId, ip); }
       if (!conn.deviceId) throw new FinalError(`Xgodo connection ${ref.connectionId} is not attached to a phone. Attach it at Xgodo, then press Retry.`);
       if (conn.deviceId !== deviceId) { deviceId = conn.deviceId; await save({ upstreamDeviceId: deviceId }); }
       if (!ref.linkId) throw new FinalError(RESET_COPY.noLink);
-      inTime();
-      for (const ip of await X.listWhitelist(ref.connectionId)) { inTime(); await X.removeWhitelist(ref.connectionId, ip); }
 
       linkId = ref.linkId;
       for (let s = nextResetStep(step); s; s = nextResetStep(step)) {

@@ -23,7 +23,7 @@ export async function upstreamResetOnInTx(tx: Tx): Promise<boolean> {
 /** Releases a proxy from its client.
  *  - Always: the client's allowed IPs and label leave with the client.
  *  - Switch OFF: writes `offData` — exactly what this path wrote before.
- *  - Switch ON: parks the proxy as RELEASED with the credential reset pending.
+ *  - Switch ON, or the client had an IP whitelist: parks the proxy as RELEASED with the credential reset pending.
  *    `toPool` = it returns to the pool by itself when the reset is done
  *    (cancel, end, expiry); false = it stays released for the admin (replace,
  *    faulty, manual release). `health` is set only where the path set it. */
@@ -32,8 +32,19 @@ export async function releaseProxyRow(tx: Tx, proxyId: string, now: Date, o: {
   offData: Prisma.ProxyUncheckedUpdateInput;
   health?: 'HEALTHY';
 }): Promise<{ resetPending: boolean }> {
-  await tx.proxyWhitelist.deleteMany({ where: { proxyId } });
-  const on = await upstreamResetOnInTx(tx);
+  // The client's list is enforced at the provider. With the switch off the
+  // proxy would return to the pool with that list still there and refuse the
+  // next client: a proxy that had a list always goes through the reset,
+  // which removes it at the provider before the proxy is sold again.
+  // The proxy row is locked first — the lock a whitelist change takes: an add
+  // in flight either committed (its row is seen here) or waits and then finds
+  // the assignment closed. A change in the last minutes also forces the
+  // reset: its provider call may still be open, or may have been applied
+  // without a row.
+  await tx.$queryRaw`SELECT "id" FROM "proxies" WHERE "id" = ${proxyId} FOR UPDATE`;
+  const listed = await tx.proxyWhitelist.deleteMany({ where: { proxyId } });
+  const recent = await tx.proxy.findFirst({ where: { id: proxyId, whitelistChangedAt: { gt: new Date(now.getTime() - 10 * 60_000) } }, select: { id: true } });
+  const on = listed.count > 0 || !!recent || await upstreamResetOnInTx(tx);
   const cur = on ? await tx.proxy.findUnique({ where: { id: proxyId }, select: { password: true } }) : null;
   const data: Prisma.ProxyUncheckedUpdateInput = on
     ? { ...releasedProxyData(now, true, o.toPool, cur ? passwordHash(cur.password, proxyId) : null)!, ...(o.health ? { health: o.health } : {}), label: null }

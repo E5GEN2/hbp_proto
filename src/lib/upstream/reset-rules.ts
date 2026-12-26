@@ -37,6 +37,9 @@ export function xgodoRotateUrl(linkId: string): string {
   return `https://${XGODO_ROTATE_HOST}/ip-rotate/${linkId}`;
 }
 
+/** A login of the Xgodo shape: the connection id the whitelist calls need. */
+export const isXgodoLogin = (username: string) => CONNECTION_ID.test(username);
+
 /** null = this proxy cannot be reset through the API (not an Xgodo login, or a
  *  rotation link of another provider): an admin resets it by hand. */
 export function xgodoRef(p: { username: string; rotationUrl: string | null }): XgodoRef | null {

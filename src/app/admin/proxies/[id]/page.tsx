@@ -84,7 +84,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
           </div>
           <div className="detail-header-actions">
             <AddNoteToolbar objectType="PROXY" objectId={proxy.id} label="Add note" />
-            {reset === 'none' && <HealthCheckButton proxyId={proxy.id} />}
+            {reset === 'none' && proxy.whitelist.length === 0 && <HealthCheckButton proxyId={proxy.id} />}
             <EditProxyButton proxyId={proxy.id} initial={{ password: proxy.password, rotationUrl: proxy.rotationUrl }} />
             {(proxy.status === 'AVAILABLE' || proxy.status === 'ASSIGNED' || proxy.status === 'MAINTENANCE') && (
               <MaintenanceButton proxyId={proxy.id} inMaintenance={proxy.status === 'MAINTENANCE'} />
@@ -148,7 +148,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
         <div className="kpi-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)', marginTop: 16 }}>
           <div className="mini-stat"><div className="mini-stat-label">Uptime 30D <span className="help-tip" data-tip={UPTIME_HELP}>i</span></div><div className="mini-stat-value" style={{ color: statTone[up30.tone] }}>{up30.text}</div><div className="mini-stat-note">{up30.tip}</div></div>
           <div className="mini-stat"><div className="mini-stat-label">Data 30D <span className="help-tip" data-tip={DATA_HELP}>i</span></div><div className="mini-stat-value" style={{ color: data30.tone === 'warn' ? 'var(--warning)' : undefined }}>{data30.text}</div><div className="mini-stat-note">{data30.tip}</div></div>
-          <div className="mini-stat"><div className="mini-stat-label">Last check</div><div className="mini-stat-value" style={{ color: proxy.probeOk === true ? 'var(--success)' : proxy.probeOk === false ? 'var(--danger)' : undefined }}>{proxy.probeOk === true ? `${proxy.probeMs} ms` : proxy.probeOk === false ? 'No answer' : '—'}</div></div>
+          <div className="mini-stat"><div className="mini-stat-label">Last check</div><div className="mini-stat-value" style={{ color: proxy.probeOk === true ? 'var(--success)' : proxy.probeOk === false ? 'var(--danger)' : undefined }}>{proxy.probeOk === true ? `${proxy.probeMs} ms` : proxy.probeOk === false ? 'No answer' : '—'}</div>{proxy.whitelist.length > 0 && <div className="mini-stat-note">Not checked: the client IP whitelist is on</div>}</div>
         </div>
 
         <div className="grid-detail" style={{ marginTop: 16 }}>
@@ -171,17 +171,17 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
               </div>
             </div>
 
-            {/* Whitelist — Stage 1.5 (per handoff decisions); read-only. The list is
-                stored only — NOT enforced at the proxy yet (owner decision 2026-09-06:
-                label it honestly until enforcement ships). */}
+            {/* Client IP whitelist — read-only here. Every row is applied at the
+                provider (lib/proxy-whitelist); the sweep keeps both sides equal. */}
             <div className="panel">
-              <div className="panel-header"><span className="panel-title">Whitelist<span className="chip muted" style={{ marginLeft: 8, verticalAlign: 'middle' }}>Not enforced yet</span></span></div>
+              <div className="panel-header"><span className="panel-title">IP whitelist<span className={`chip ${proxy.whitelist.length ? 'success' : 'muted'}`} style={{ marginLeft: 8, verticalAlign: 'middle' }}>{proxy.whitelist.length ? `On · ${proxy.whitelist.length}` : 'Off'}</span></span></div>
               {proxy.whitelist.length === 0 ? (
                 <div className="kv">
-                  <div className="kv-row"><span className="kv-val muted" style={{ textAlign: 'left' }}>No IPs listed. The allowlist is not enforced yet — the proxy accepts all source IPs regardless.</span></div>
+                  <div className="kv-row"><span className="kv-val muted" style={{ textAlign: 'left' }}>No IP listed by the client: the proxy accepts any address with its login and password.</span></div>
                 </div>
               ) : (
                 <div className="kv">
+                  <div className="kv-row"><span className="kv-val muted" style={{ textAlign: 'left' }}>Enforced at Xgodo: only these addresses can use the proxy, without the password. The portal cannot send a health check through it.</span></div>
                   {proxy.whitelist.map(w => (
                     <div key={w.id} className="kv-row">
                       <span className="kv-key mono">{w.ip}</span>

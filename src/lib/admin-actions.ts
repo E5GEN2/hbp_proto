@@ -197,11 +197,11 @@ export const retryUpstreamResetAction = guarded(async function retryUpstreamRese
   // Who started it, and how it ended (no secret values in the text).
   if (r.state !== 'none') {
     await prisma.log.create({ data: { actorId: actor.id, action: 'PROXY.UPSTREAM_RESET_RETRY', objectType: 'PROXY', objectId: id,
-      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'waiting' ? 'provider steps done; the proxy does not answer a test request yet' : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
+      detail: `Credential reset started by ${actor.name ?? actor.id} · ${r.state === 'done' ? 'finished' : r.state === 'waiting' ? (r.settling ? 'provider steps done; the first test request goes out 45 seconds after the IP change' : 'provider steps done; the proxy does not answer a test request yet') : r.state === 'failed' ? `failed: ${(r.message ?? '').slice(0, 200)}` : 'another run was already working'}` } }).catch(() => undefined);
   }
   bust();
   if (r.state === 'failed') throw new Error(r.message || 'Reset failed');
-  return { ok: true, state: r.state, message: r.message ?? null };
+  return { ok: true, state: r.state, settling: !!r.settling, message: r.message ?? null };
 });
 
 // ── Health check: one real request through the proxy ───────────────────────
@@ -209,6 +209,11 @@ export const retryUpstreamResetAction = guarded(async function retryUpstreamRese
 export const checkProxyHealthAction = guarded(async function checkProxyHealthAction(proxyId: string) {
   const actor = await getAdminActor();
   const id = String(proxyId);
+  // A proxy in a credential reset is tested by the reset itself (its
+  // password is changing; the banner on its page has "Test now").
+  const open = await prisma.proxy.findUnique({ where: { id }, select: { upstreamResetPending: true } });
+  if (!open) throw new Error('Proxy not found');
+  if (open.upstreamResetPending) throw new Error('A credential reset is open for this proxy. The reset runs its own test before the proxy returns to the pool.');
   if (hitRateLimit(`probe:admin:${id}`, 1, 5_000)) throw new Error('This proxy was checked a moment ago. Try again in a few seconds.');
   const c = await checkProxy(id);
   if (!c) throw new Error('Proxy not found');

@@ -7,7 +7,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from './auth';
 import { prisma } from './prisma';
 import { normalizeIpOrCidr } from './ip';
-import { hitRateLimit } from './rate-limit';
+import { hitRateLimit, peekRateLimit, recordHit } from './rate-limit';
 import { checkProxy } from './proxy-health';
 import { probeSummary, probeClientText } from './probe-rules';
 
@@ -120,8 +120,11 @@ export const checkProxyAction = guarded(async function checkProxyAction(proxyId:
   if (!a) throw new Error('Forbidden');
   // Once a minute per proxy, and a ceiling per account: every check is a
   // real connection through the phone.
-  const wait = hitRateLimit(`probe:proxy:${id}`, 1, 60_000) || hitRateLimit(`probe:user:${userId}`, 10, 10 * 60_000);
+  const busy = peekRateLimit(`probe:user:${userId}`, 10, 10 * 60_000);
+  if (busy) throw new Error(`Too many checks from your account. Try again in ${Math.ceil(busy / 60)} min.`);
+  const wait = hitRateLimit(`probe:proxy:${id}`, 1, 60_000);
   if (wait) throw new Error(`You can check a proxy once a minute. Try again in ${wait} s.`);
+  recordHit(`probe:user:${userId}`, 10 * 60_000);
   const c = await checkProxy(id);
   if (!c) throw new Error('Forbidden');
   const r = c.result;

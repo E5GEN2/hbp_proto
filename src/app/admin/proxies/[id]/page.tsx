@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { AdminTopbar } from '@/components/admin/Topbar';
 import { fmtAdminStamp } from '@/lib/date';
 import { MarkFaultyButton, ReleaseProxyButton, ReturnToPoolButton, MarkHealthyButton, MaintenanceButton, ReplaceProxyButton, EditProxyButton, DeleteProxyButton, UpstreamResetButtons } from '@/components/admin/ActionButtons';
-import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY, answerWait } from '@/lib/upstream/reset-rules';
+import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOptions, RESET_COPY, answerWait, answerWaitStart, resetStepsDone, resetReturnsToPool, RESET_SETTLE_MS } from '@/lib/upstream/reset-rules';
 import { noAnswer, NO_ANSWER_LABEL, probeFailText, asProbeFail, PROBE_ALERT_FAILS } from '@/lib/probe-rules';
 import { HealthCheckButton } from '@/components/admin/HealthCheckButtons';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
@@ -45,7 +45,12 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   const resetCanRun = resetLinked && xgodoConfigured();
   const resetOptions = manualOptions({ xgodo: resetLinked, canRun: resetCanRun, step: proxy.upstreamResetStep, hasLink: !!xgodoLinkId(proxy.rotationUrl) });
   // The provider steps are done; the proxy must answer a test request before it is sold.
-  const answer = answerWait(proxy, Date.now());
+  // A proxy that was moved meanwhile (faulty, maintenance) has nothing to
+  // wait for: the system closes its reset on the next run, with no test.
+  const closing = resetStepsDone(proxy) && !resetReturnsToPool(proxy);
+  const answer = closing ? 'none' : answerWait(proxy, Date.now());
+  // Only a test of THIS wait counts as its "last test".
+  const testedInWait = !!proxy.probeAt && proxy.probeAt.getTime() >= answerWaitStart(proxy) + RESET_SETTLE_MS;
   // Nothing will happen by itself: the API cannot reach this proxy, or the token is missing.
   const resetBad = answer === 'late' || (answer === 'none' && (reset === 'failed' || (reset === 'pending' && !resetCanRun)));
   // The last test request through the proxy, whoever started it.
@@ -67,13 +72,13 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
             <div className="detail-chips">
               <span className={`chip ${proxy.status.toLowerCase()}`}>{cap(proxy.status)}</span>
               <span className={`chip ${healthChip}`}>{cap(proxy.health)}</span>
-              {reset !== 'none' && <span className={`chip ${resetBad ? 'faulty' : 'muted'}`}>{answer === 'late' ? NO_ANSWER_LABEL : answer !== 'none' ? RESET_COPY.answerChip : reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
+              {reset !== 'none' && <span className={`chip ${resetBad ? 'faulty' : 'muted'}`}>{answer === 'late' ? RESET_COPY.lateChip : answer !== 'none' ? RESET_COPY.answerChip : reset === 'failed' ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}
               {reset === 'none' && noAnswer(proxy) && <span className="chip faulty cell-tip" data-tip={`No answer to ${PROBE_ALERT_FAILS} or more background health checks in a row. Status and health are not changed by a check.`}>{NO_ANSWER_LABEL}</span>}
             </div>
           </div>
           <div className="detail-header-actions">
             <AddNoteToolbar objectType="PROXY" objectId={proxy.id} label="Add note" />
-            <HealthCheckButton proxyId={proxy.id} />
+            {reset === 'none' && <HealthCheckButton proxyId={proxy.id} />}
             <EditProxyButton proxyId={proxy.id} initial={{ password: proxy.password, rotationUrl: proxy.rotationUrl }} />
             {(proxy.status === 'AVAILABLE' || proxy.status === 'ASSIGNED' || proxy.status === 'MAINTENANCE') && (
               <MaintenanceButton proxyId={proxy.id} inMaintenance={proxy.status === 'MAINTENANCE'} />
@@ -94,6 +99,7 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
               <div className="exc-banner-title">
                 {answer === 'late' ? 'New credentials are set, but the proxy does not answer — this proxy is not for sale'
                   : answer !== 'none' ? 'New credentials are set — waiting for the proxy to answer'
+                  : closing ? 'Credential reset is done — it closes on the next run'
                   : reset === 'failed' ? 'Credential reset failed — this proxy is not for sale'
                   : resetBad ? 'Credential reset cannot run — this proxy is not for sale'
                   : 'Credential reset is waiting — this proxy is not for sale yet'}
@@ -102,9 +108,11 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
                 {/* What is true NOW comes first; a stored error is the result of the last run. */}
                 {answer !== 'none' ? <>
                   {answer === 'late' ? RESET_COPY.noAnswer : 'The password, the rotation link and the IP of the phone are changed. After an IP change the phone is off the network for a while. The system sends a test request through the proxy about every 30 seconds and returns the proxy to the pool by itself when it answers.'}
-                  {' '}{answer === 'settling' ? 'The first test goes out 45 seconds after the IP change. ' : lastCheck && proxy.probeAt ? <>Last test: {lastCheck} ({fmtAdminStamp(proxy.probeAt)}). </> : null}
+                  {' '}{answer === 'settling' ? 'The first test goes out 45 seconds after the IP change. ' : testedInWait && lastCheck && proxy.probeAt ? <>Last test: {lastCheck} ({fmtAdminStamp(proxy.probeAt)}). </> : 'No test request was sent yet. '}
                   {proxy.ipRotatedAt && <>IP changed {fmtAdminStamp(proxy.ipRotatedAt)}. </>}
-                  {proxy.upstreamResetReturn && proxy.status === 'RELEASED' && proxy.health === 'HEALTHY' ? 'Closed without the system, it stays released.' : `It keeps its status (${cap(proxy.status)}).`}
+                  If you close the reset without the system, the proxy stays released.
+                </> : closing ? <>
+                  The password, the rotation link and the IP of the phone are changed. This proxy does not return to the pool, so the system closes the reset on its next run without a test request. It keeps its status ({cap(proxy.status)}).
                 </> : <>
                 {!resetLinked ? (proxy.upstreamResetStep > 0 ? 'The login or rotation link of this proxy no longer has the Xgodo shape, so the system cannot finish the reset it started. Restore them with Edit and press Retry, or close the reset without the system.' : RESET_COPY.notLinked)
                   : !resetCanRun ? RESET_COPY.noToken

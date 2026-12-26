@@ -5,7 +5,7 @@ import { AdminTopbar } from '@/components/admin/Topbar';
 import { money } from '@/lib/money';
 import { fmtAdminStamp } from '@/lib/date';
 import { underProvisionedCount } from '@/lib/provisioning';
-import { PROBE_ALERT_FAILS, NO_ANSWER_LABEL } from '@/lib/probe-rules';
+import { NO_ANSWER_WHERE, NO_ANSWER_LABEL } from '@/lib/probe-rules';
 import { bucketQueueWhere, liveWindowWhere } from '@/lib/order-signals';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
@@ -59,7 +59,7 @@ export default async function AdminDashboardPage() {
       prisma.proxy.count({ where: { status: 'FAULTY' } }),
       prisma.proxy.count({ where: { status: 'MAINTENANCE' } }),
       // Same filter as /admin/proxies?health=noanswer (counter == page count).
-      prisma.proxy.count({ where: { upstreamResetPending: false, probeFails: { gte: PROBE_ALERT_FAILS } } }),
+      prisma.proxy.count({ where: NO_ANSWER_WHERE }),
     ]),
   ]);
 

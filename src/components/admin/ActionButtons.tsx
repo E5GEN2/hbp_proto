@@ -266,7 +266,7 @@ export function UpstreamResetButtons({ proxyId, canRetry, options, step, toPool,
           try {
             const r = await A.retryUpstreamResetAction(proxyId);
             if (r.state === 'done') toast('Credential reset finished', proxyId, 'success');
-            else if (r.state === 'waiting') toast('The proxy does not answer yet', r.message ?? 'The system keeps testing it.', 'warning');
+            else if (r.state === 'waiting') toast(r.settling ? 'Too early for a test' : 'The proxy does not answer yet', r.message ?? 'The system keeps testing it.', 'warning');
             else if (r.state === 'none') toast('No reset is waiting for this proxy', proxyId, 'info');
             else toast('A reset run is already working on this proxy', 'Try again in a few minutes', 'info');
           } catch (e) { toast('Reset failed', (e as Error).message, 'danger'); }

@@ -6,8 +6,7 @@ import { prisma } from '../prisma';
 import {
   xgodoRef, xgodoRotateUrl, nextResetStep, resetDoneData, resetDue, resetLeased, resetQueueWhere,
   RESET_COPY, RESET_RUN_BUDGET_MS, RESET_BATCH_BUDGET_MS, RESET_DONE, RESET_FAST_ATTEMPTS, xgodoLinkId,
-  resetStepsDone, answerWait, answerCheckDue,
-} from './reset-rules';
+  resetStepsDone, answerWait, answerCheckDue, resetReturnsToPool } from './reset-rules';
 import { probeProxy } from '../proxy-probe';
 import { probeColumns, probeFailText, mapPool } from '../probe-rules';
 import * as X from './xgodo';
@@ -22,6 +21,8 @@ export type ResetOutcome = {
   proxyId: string; ok: boolean; done: boolean;
   state: 'done' | 'failed' | 'none' | 'running' | 'skipped' | 'waiting';
   message?: string; final?: boolean; outage?: boolean;
+  /** 'waiting' because it is too early for a test: none was sent. */
+  settling?: boolean;
 };
 
 const FIELDS = {
@@ -173,7 +174,7 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
     if (freed.count === 0) return out('running');
     claimed = false;
     const fin = await finishReset(proxyId);
-    return out(fin.state, { message: fin.message });
+    return out(fin.state, { message: fin.message, settling: fin.settling });
   } catch (e) {
     if (e instanceof LostClaim) return out('running');
     try {
@@ -190,7 +191,7 @@ export async function runUpstreamReset(proxyId: string, opts: { force?: boolean;
 const FINISH_FIELDS = {
   id: true, ip: true, port: true, username: true, password: true, status: true, health: true,
   upstreamResetPending: true, upstreamResetReturn: true, upstreamResetStep: true, upstreamResetClaimedAt: true,
-  upstreamResetError: true, upstreamResetSince: true, ipRotatedAt: true, probeAt: true,
+  upstreamResetError: true, upstreamResetSince: true, ipRotatedAt: true, probeAt: true, rotationUrl: true,
 } as const;
 
 /** Closes a reset whose provider steps are all saved. A proxy that returns
@@ -198,7 +199,7 @@ const FINISH_FIELDS = {
  *  it, and no test counts before RESET_SETTLE_MS after the IP change. Until
  *  then the reset stays open ('waiting') and the proxy stays out of sale.
  *  Holds no lease: every write is one compare-and-set on what was read. */
-export async function finishReset(proxyId: string): Promise<{ state: 'done' | 'waiting' | 'running' | 'none'; message?: string }> {
+export async function finishReset(proxyId: string): Promise<{ state: 'done' | 'waiting' | 'running' | 'none'; message?: string; settling?: boolean }> {
   const p = await prisma.proxy.findUnique({ where: { id: proxyId }, select: FINISH_FIELDS });
   if (!p || !resetStepsDone(p)) return { state: 'none' };
   const now = Date.now();
@@ -209,7 +210,7 @@ export async function finishReset(proxyId: string): Promise<{ state: 'done' | 'w
 
   // Back to the pool only when the release asked for it AND nobody moved the
   // proxy meanwhile (an admin may have marked it faulty).
-  const toPool = p.upstreamResetReturn && p.status === 'RELEASED' && p.health === 'HEALTHY';
+  const toPool = resetReturnsToPool(p);
   if (!toPool) {
     const closed = await prisma.proxy.updateMany({ where: same, data: resetDoneData(new Date(), false) });
     if (closed.count === 0) return { state: 'running' };
@@ -218,13 +219,16 @@ export async function finishReset(proxyId: string): Promise<{ state: 'done' | 'w
   }
 
   if (answerWait(p, now) === 'settling') {
-    return { state: 'waiting', message: 'The IP of the phone was changed a moment ago. The first test request goes out 45 seconds after it.' };
+    answerWatch.on = true;
+    return { state: 'waiting', settling: true, message: 'The IP of the phone was changed a moment ago. The first test request goes out 45 seconds after it.' };
   }
   const r = await probeProxy(p);
   const at = new Date();
   // The result is about the credentials it was sent with: an Edit meanwhile
   // makes it worthless, and the proxy may have been moved meanwhile.
-  const tested = { ...same, password: p.password, username: p.username, ip: p.ip, port: p.port };
+  // A new IP change or a new link meanwhile starts a new wait: this answer
+  // is from before it.
+  const tested = { ...same, password: p.password, username: p.username, ip: p.ip, port: p.port, ipRotatedAt: p.ipRotatedAt, rotationUrl: p.rotationUrl };
   if (r.ok) {
     const closed = await prisma.proxy.updateMany({
       where: { ...tested, status: 'RELEASED', health: 'HEALTHY', upstreamResetReturn: true },
@@ -237,30 +241,39 @@ export async function finishReset(proxyId: string): Promise<{ state: 'done' | 'w
   // Not an error of the reset, and no run of failed checks either: the
   // background checks do not look at a proxy with an open reset.
   await prisma.proxy.updateMany({ where: tested, data: { probeAt: at, probeOk: false, probeMs: r.ms, probeError: r.fail } });
+  answerWatch.on = true;
   return { state: 'waiting', message: `The password, the rotation link and the IP are changed, but the proxy does not answer a test request yet: ${probeFailText(r.fail)}. The system keeps testing and returns it to the pool when it answers.` };
 }
 
 /** While true, the 30-second loop (sweep.ts) looks for resets that wait for
  *  an answer. Starts true so a restart looks once. */
-export const answerWatch = { on: true };
+// On globalThis: the loop (instrumentation bundle) and the admin actions
+// (server-action bundle) may hold separate copies of this module.
+const shared = globalThis as { __hbpAnswerWatch?: { on: boolean } };
+export const answerWatch = (shared.__hbpAnswerWatch ??= { on: true });
 
 /** Test request for every reset that waits for an answer and is due.
  *  `late` = the ones without an answer for RESET_ANSWER_LATE_MS: the
  *  operators are reminded, the tests go on. */
-export async function runResetAnswerChecks(): Promise<{ returned: number; waiting: string[]; late: string[] }> {
+export async function runResetAnswerChecks(budgetMs = 60_000): Promise<{ returned: number; waiting: string[]; late: string[] }> {
+  const started = Date.now();
   const where = { upstreamResetPending: true, upstreamResetStep: { gte: RESET_DONE } };
-  const sel = { id: true, upstreamResetPending: true, upstreamResetStep: true, upstreamResetReturn: true, ipRotatedAt: true, upstreamResetSince: true, probeAt: true } as const;
-  const rows = await prisma.proxy.findMany({ where, select: sel, orderBy: { upstreamResetSince: 'asc' }, take: 200 });
+  const sel = { id: true, status: true, health: true, upstreamResetPending: true, upstreamResetStep: true, upstreamResetReturn: true, ipRotatedAt: true, upstreamResetSince: true, probeAt: true } as const;
+  // The longest-untested first: what one run has no time for goes first in the next.
+  const rows = await prisma.proxy.findMany({ where, select: sel, orderBy: [{ probeAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }], take: 200 });
   const now = Date.now();
   // A row that does not return to the pool has nothing to wait for (a run
-  // died before its closing write): close it. The rest when a test is due.
-  const due = rows.filter(r => !r.upstreamResetReturn || answerCheckDue(r, now));
-  const res = await mapPool(due, 4, r => finishReset(r.id));
+  // died before its closing write, or an admin moved the proxy): close it.
+  // The rest when a test is due. A test that would start after the time
+  // budget waits for the next run: a failed test can take 14 seconds, and
+  // the sweep must not be held up by many silent phones.
+  const due = rows.filter(r => !resetReturnsToPool(r) || answerCheckDue(r, now));
+  const res = await mapPool(due, 4, async r => (!resetReturnsToPool(r) || Date.now() - started <= budgetMs ? finishReset(r.id) : null));
   const returned = res.filter(o => o?.state === 'done').length;
-  const left = due.length ? await prisma.proxy.findMany({ where, select: sel, orderBy: { upstreamResetSince: 'asc' }, take: 200 }) : rows;
+  const left = (due.length ? await prisma.proxy.findMany({ where, select: sel, orderBy: { id: 'asc' }, take: 200 }) : rows).filter(resetReturnsToPool);
   const t = Date.now();
-  const late = left.filter(r => answerWait(r, t) === 'late').map(r => r.id);
-  const waiting = left.filter(r => answerWait(r, t) !== 'late').map(r => r.id);
+  const late = left.filter(r => answerWait(r, t) === 'late').map(r => r.id).sort();
+  const waiting = left.filter(r => answerWait(r, t) !== 'late').map(r => r.id).sort();
   answerWatch.on = waiting.length > 0;
   return { returned, waiting, late };
 }

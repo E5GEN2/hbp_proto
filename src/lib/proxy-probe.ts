@@ -5,6 +5,7 @@
 // the check needs to know WHERE a failure happened, which a generic client
 // hides. Nothing here logs a login or a password.
 import net from 'node:net';
+import { lookup } from 'node:dns/promises';
 import tls from 'node:tls';
 import { normalizeIpOrCidr } from './ip';
 import { PROBE_TIMEOUT_MS, type ProbeFail, type ProbeResult } from './probe-rules';
@@ -19,7 +20,7 @@ const LIVE_TARGETS: Target[] = [
 ];
 
 // A local stand may point the check at its own target. Never in production.
-function targets(): Target[] {
+export function probeTargets(): Target[] {
   const o = process.env.PROBE_TARGETS;
   if (!o || process.env.NODE_ENV === 'production') return LIVE_TARGETS;
   const list: Target[] = [];
@@ -33,8 +34,24 @@ function targets(): Target[] {
   return list.length ? list : LIVE_TARGETS;
 }
 
+type Stage = 'relay' | 'auth' | 'tunnel' | 'target';
 class Stop extends Error {
-  constructor(readonly fail: ProbeFail) { super(fail); }
+  /** `stage` = how far the request got. A second target is worth a try only
+   *  when the failure can be about the target. */
+  constructor(readonly fail: ProbeFail, readonly stage?: Stage) { super(fail); }
+}
+
+const PRIVATE = new net.BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]] as const) PRIVATE.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 127], ['fc00::', 7], ['fe80::', 10]] as const) PRIVATE.addSubnet(a, n, 'ipv6');
+/** A public IP address (not loopback, private, link-local or shared space).
+ *  The portal must not open connections into its own network because a
+ *  proxy row says so. */
+export function publicAddress(ip: string): boolean {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  const v = mapped ? mapped[1] : ip;
+  const kind = net.isIP(v);
+  return kind !== 0 && !PRIVATE.check(v, kind === 4 ? 'ipv4' : 'ipv6');
 }
 
 /** Reads exact byte counts from a socket; rejects when it ends or errs first. */
@@ -80,7 +97,7 @@ function httpAnswer(raw: string): string | null {
 async function attempt(p: { ip: string; port: number; username: string; password: string }, t: Target, deadline: number): Promise<string> {
   const user = Buffer.from(p.username, 'utf8'), pass = Buffer.from(p.password, 'utf8'), host = Buffer.from(t.host, 'utf8');
   if (!user.length || user.length > 255 || !pass.length || pass.length > 255 || host.length > 255) throw new Stop('auth');
-  let stage: ProbeFail = 'relay';
+  let stage: Stage = 'relay';
   let sock: net.Socket | null = null;
   let top: net.Socket | tls.TLSSocket | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -88,9 +105,15 @@ async function attempt(p: { ip: string; port: number; username: string; password
     return await new Promise<string>((resolve, reject) => {
       const left = deadline - Date.now();
       if (left <= 0) return reject(new Stop('timeout'));
-      timer = setTimeout(() => reject(new Stop('timeout')), left);
+      // No TCP connection in time = the proxy server is unreachable.
+      timer = setTimeout(() => reject(new Stop(stage === 'relay' ? 'relay' : 'timeout', stage)), left);
       (async () => {
-        const s = net.connect({ host: p.ip, port: p.port });
+        // A host name is resolved once, here, so the address that is checked
+        // is the address that is used.
+        let addr = p.ip.trim();
+        if (!net.isIP(addr)) addr = (await lookup(addr)).address;
+        if (process.env.NODE_ENV === 'production' && !publicAddress(addr)) throw new Stop('relay');
+        const s = net.connect({ host: addr, port: p.port });
         sock = s;
         await new Promise<void>((ok, bad) => { s.once('connect', ok); s.once('error', bad); });
         const rd = reader(s);
@@ -122,12 +145,12 @@ async function attempt(p: { ip: string; port: number; username: string; password
         } else if (early.length) s.unshift(early);
         let raw = '';
         const done = new Promise<void>((ok, bad) => { stream.on('data', d => { raw += d.toString('latin1'); if (raw.length > 16_384) ok(); }); stream.once('end', ok); stream.once('close', () => ok()); stream.once('error', bad); });
-        stream.write(`GET ${t.path} HTTP/1.1\r\nHost: ${t.host}\r\nUser-Agent: odatai-health-check\r\nAccept: text/plain\r\nConnection: close\r\n\r\n`);
+        stream.write(`GET ${t.path} HTTP/1.1\r\nHost: ${t.host}\r\nUser-Agent: curl/8.5.0\r\nAccept: text/plain\r\nConnection: close\r\n\r\n`);
         await done;
         const ip = httpAnswer(raw);
         if (!ip) throw new Stop('target');
         return ip;
-      })().then(resolve, e => reject(e instanceof Stop ? e : new Stop(stage)));
+      })().then(resolve, e => reject(e instanceof Stop ? (e.stage ? e : new Stop(e.fail, stage)) : new Stop(stage, stage)));
     });
   } finally {
     if (timer) clearTimeout(timer);
@@ -137,24 +160,29 @@ async function attempt(p: { ip: string; port: number; username: string; password
 }
 
 /** One health check of one proxy. Never throws.
- *  A second target is tried only when the first failed AFTER the proxy
- *  accepted the login: a refused login or an unreachable proxy server will
- *  not change with another target. */
+ *  A second target is tried only when the failure can be about the target. */
 export async function probeProxy(p: { ip: string; port: number; username: string; password: string }, timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
   const started = Date.now();
   const deadline = started + timeoutMs;
-  const list = targets();
+  const list = probeTargets();
   let fail: ProbeFail = 'timeout';
   for (const [i, t] of list.entries()) {
     // The first target may use at most 60 % of the time, so a second try is real.
     const until = i < list.length - 1 ? Math.min(deadline, Date.now() + Math.floor(timeoutMs * 0.6)) : deadline;
+    // The response time is the time of the attempt that answered.
+    const t0 = Date.now();
     try {
       const ip = await attempt(p, t, until);
-      return { ok: true, ms: Date.now() - started, ip };
+      return { ok: true, ms: Date.now() - t0, ip };
     } catch (e) {
-      fail = e instanceof Stop ? e.fail : 'relay';
-      if (fail === 'relay' || fail === 'auth') break;
-      if (Date.now() >= deadline) break;
+      const s = e instanceof Stop ? e : new Stop('relay', 'relay');
+      fail = s.fail;
+      // Another target can help only when the failure may be about the
+      // target: the tunnel to it was refused, or it gave no good answer.
+      // An unreachable server, a refused login or a tunnel request with no
+      // reply (phone offline) fail the same way for any target.
+      const targetSide = s.stage === 'target' || (s.stage === 'tunnel' && s.fail === 'tunnel');
+      if (!targetSide || Date.now() >= deadline) break;
     }
   }
   return { ok: false, ms: Date.now() - started, fail };

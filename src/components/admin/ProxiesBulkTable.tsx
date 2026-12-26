@@ -245,7 +245,7 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                         {p.resetPending && p.resetAnswer && p.resetAnswer !== 'none'
                           ? <span className={`chip ${p.resetAnswer === 'late' ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
                               data-tip={p.resetAnswer === 'late' ? 'New credentials are set, but the proxy does not answer a test request for 15 minutes or more. Open the proxy.' : 'New credentials are set. Waits until the proxy answers a test request, then returns to the pool.'}>
-                              {p.resetAnswer === 'late' ? NO_ANSWER_LABEL : RESET_COPY.answerChip}</span>
+                              {p.resetAnswer === 'late' ? RESET_COPY.lateChip : RESET_COPY.answerChip}</span>
                           : p.resetPending && <span className={`chip ${p.resetFailed ? 'faulty' : 'muted'} cell-tip`} style={{ marginTop: 4 }}
                           data-tip={p.resetFailed ? 'The credential reset at the provider failed. Open the proxy.' : 'Waits for the password and rotation link change at the provider.'}>
                           {p.resetFailed ? RESET_COPY.failedChip : RESET_COPY.pendingChip}</span>}

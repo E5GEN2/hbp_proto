@@ -16,7 +16,9 @@ async function record(p: TargetRow, r: ProbeResult, source: ProbeSource): Promis
   const at = new Date();
   const run = nextProbeRun(p.probeFails, r.ok, source);
   const w = await prisma.proxy.updateMany({
-    where: { id: p.id, ip: p.ip, port: p.port, username: p.username, password: p.password, probeFails: p.probeFails },
+    // Not while a credential reset is open: its password is changing, and
+    // the reset keeps its own test results in these columns.
+    where: { id: p.id, ip: p.ip, port: p.port, username: p.username, password: p.password, probeFails: p.probeFails, upstreamResetPending: false },
     data: probeColumns(r, at, p.probeFails, source),
   });
   if (w.count === 0) return false;
@@ -61,10 +63,15 @@ export type ProbeRun = { checked: number; ok: number; failed: string[]; left: nu
 export async function runProxyProbes(source: ProbeSource, opts: { limit?: number; budgetMs?: number; concurrency?: number } = {}): Promise<ProbeRun> {
   const started = Date.now();
   const budget = opts.budgetMs ?? 60_000;
-  const rows = await prisma.proxy.findMany({
-    where: NOT_IN_RESET, select: TARGET, take: opts.limit ?? 120,
-    orderBy: [{ probeAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
-  });
+  const limit = opts.limit ?? 120;
+  const orderBy = [{ probeAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }] as const;
+  // Proxies in service first: the run has a time budget, and a faulty or
+  // parked proxy that fails slowly must not push a rented one out of it.
+  const inService = await prisma.proxy.findMany({ where: { ...NOT_IN_RESET, status: { in: [...PROBE_ALERT_STATUSES] } }, select: TARGET, take: limit, orderBy: [...orderBy] });
+  const others = inService.length < limit
+    ? await prisma.proxy.findMany({ where: { ...NOT_IN_RESET, status: { notIn: [...PROBE_ALERT_STATUSES] } }, select: TARGET, take: limit - inService.length, orderBy: [...orderBy] })
+    : [];
+  const rows = [...inService, ...others];
   let checked = 0, ok = 0; const failed: string[] = [];
   await mapPool(rows, opts.concurrency ?? 6, async p => {
     // A check that would start after the budget waits for the next run.
@@ -83,7 +90,7 @@ export async function runProxyProbes(source: ProbeSource, opts: { limit?: number
  *  failures. back = a message was sent, and the proxy answers again (or left
  *  service: it is no longer their open problem). */
 export async function probeAlertLists(): Promise<{ down: { id: string; status: string; orderId: string | null }[]; back: string[]; stale: string[] }> {
-  const [down, told] = await Promise.all([
+  const [down, told, rented] = await Promise.all([
     prisma.proxy.findMany({
       where: { ...NOT_IN_RESET, probeFails: { gte: PROBE_ALERT_FAILS }, probeAlertedAt: null, status: { in: [...PROBE_ALERT_STATUSES] } },
       select: { id: true, status: true, currentOrderId: true }, orderBy: { id: 'asc' },
@@ -92,9 +99,17 @@ export async function probeAlertLists(): Promise<{ down: { id: string; status: s
       where: { probeAlertedAt: { not: null }, OR: [{ probeFails: { lt: PROBE_ALERT_FAILS } }, { status: { notIn: [...PROBE_ALERT_STATUSES] } }, { upstreamResetPending: true }] },
       select: { id: true, probeFails: true, probeOk: true }, orderBy: { id: 'asc' },
     }),
+    // Told while it was free, rented afterwards (a check never takes a
+    // proxy out of sale), still silent: a client now holds it, so the
+    // operators are told again, with the order.
+    prisma.assignment.findMany({
+      where: { releasedAt: null, proxy: { ...NOT_IN_RESET, status: 'ASSIGNED', probeFails: { gte: PROBE_ALERT_FAILS }, probeAlertedAt: { not: null } } },
+      select: { proxyId: true, orderId: true, assignedAt: true, proxy: { select: { probeAlertedAt: true } } }, orderBy: { proxyId: 'asc' },
+    }),
   ]);
+  const again = rented.filter(a => a.proxy.probeAlertedAt && a.assignedAt > a.proxy.probeAlertedAt).map(a => ({ id: a.proxyId, status: 'ASSIGNED', orderId: a.orderId }));
   return {
-    down: down.map(d => ({ id: d.id, status: d.status, orderId: d.currentOrderId })),
+    down: [...down.map(d => ({ id: d.id, status: d.status, orderId: d.currentOrderId })), ...again].sort((a, b) => a.id.localeCompare(b.id)),
     // "Answers again" is said only when it does; a proxy that just left
     // service gets its marker cleared without a message.
     back: told.filter(t => t.probeFails === 0 && t.probeOk === true).map(t => t.id),

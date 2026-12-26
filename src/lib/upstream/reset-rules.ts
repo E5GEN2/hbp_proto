@@ -128,10 +128,18 @@ export const RESET_SETTLE_MS = 45 * 1000;
 export const RESET_ANSWER_LATE_MS = 15 * 60 * 1000;
 /** Pace of the test requests: about every 30 seconds until RESET_ANSWER_LATE_MS,
  *  then once per sweep. */
-export const RESET_ANSWER_FAST_MS = 25 * 1000;
+// The time of a test is stored when it ENDS, and a failed test can take
+// PROBE_TIMEOUT_MS (14 s): 12 s keeps a 30-second loop at one test per tick.
+export const RESET_ANSWER_FAST_MS = 12 * 1000;
 export const RESET_ANSWER_SLOW_MS = 4.5 * 60 * 1000;
 
 type AnswerRow = { upstreamResetPending: boolean; upstreamResetStep: number; upstreamResetReturn: boolean; ipRotatedAt: Date | null; upstreamResetSince: Date | null };
+
+/** A finished reset puts the proxy back on sale only when the release asked
+ *  for it and nobody moved the proxy meanwhile (marked faulty, maintenance). */
+export function resetReturnsToPool(p: { upstreamResetReturn: boolean; status: string; health: string }): boolean {
+  return p.upstreamResetReturn && p.status === 'RELEASED' && p.health === 'HEALTHY';
+}
 
 /** Every provider step is saved and the reset is still open. */
 export function resetStepsDone(p: { upstreamResetPending: boolean; upstreamResetStep: number }): boolean {
@@ -236,6 +244,9 @@ export const RESET_COPY = {
   refuseReturn: 'The credential reset of this proxy is not finished. Wait for it, retry it, or confirm a manual reset.',
   noAnswer: 'The password, the rotation link and the IP are changed, but the proxy does not answer a test request sent through it. The system keeps testing and returns the proxy to the pool by itself when it answers. Check the phone if this lasts.',
   answerChip: 'Waits for answer',
+  // Not NO_ANSWER_LABEL: that name belongs to the background health check
+  // (its own tab and counter); this proxy is in the reset queue.
+  lateChip: 'Reset: no answer',
   pendingChip: 'Reset queued',
   failedChip: 'Reset failed',
 } as const;

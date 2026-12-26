@@ -16,13 +16,19 @@ export type ProbeResult =
 
 /** The whole check, both targets included. */
 export const PROBE_TIMEOUT_MS = 14_000;
+/** A check result matters to the operators only for proxies in service. */
+export const PROBE_ALERT_STATUSES = ['ASSIGNED', 'AVAILABLE'] as const;
+/** "No answer" as a database filter. The chip, the tab, its counter, the
+ *  dashboard row and the operator message all mean exactly this set. */
+export const NO_ANSWER_WHERE = { upstreamResetPending: false, probeFails: { gte: 3 }, status: { in: ['ASSIGNED', 'AVAILABLE'] as ('ASSIGNED' | 'AVAILABLE')[] } };
+
 /** This many failed BACKGROUND checks in a row = the proxy "does not answer"
  *  (about 15 minutes at one check per 5-minute sweep): chip, filter, one alert. */
 export const PROBE_ALERT_FAILS = 3;
 export const NO_ANSWER_LABEL = 'No answer';
 
-export function noAnswer(p: { probeFails: number }): boolean {
-  return p.probeFails >= PROBE_ALERT_FAILS;
+export function noAnswer(p: { probeFails: number; status: string; upstreamResetPending?: boolean }): boolean {
+  return !p.upstreamResetPending && p.probeFails >= PROBE_ALERT_FAILS && (PROBE_ALERT_STATUSES as readonly string[]).includes(p.status);
 }
 
 /** Admin wording of a failed check. */
@@ -80,7 +86,7 @@ export function probeColumns(r: ProbeResult, at: Date, prevFails: number, source
 /** Statuses in which a proxy that does not answer is news for the operators:
  *  it is sold (a client waits) or about to be sold. A faulty, released or
  *  maintenance proxy is expected to be silent. */
-export const PROBE_ALERT_STATUSES = ['ASSIGNED', 'AVAILABLE'] as const;
+
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -89,12 +95,12 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 export function formatProbeAlert(down: { id: string; status: string; orderId: string | null }[], back: string[]): string {
   const lines: string[] = [];
   if (down.length) {
-    lines.push(`📡 <b>${down.length === 1 ? 'A proxy does' : `${down.length} proxies do`} not answer</b> (${PROBE_ALERT_FAILS} checks in a row, about 15 minutes)`);
+    lines.push(`📡 <b>${down.length === 1 ? 'A proxy does' : `${down.length} proxies do`} not answer</b> (${PROBE_ALERT_FAILS} background checks in a row)`);
     for (const d of down.slice(0, 15)) {
       lines.push(`• ${esc(d.id)} — ${d.status === 'ASSIGNED' ? `rented${d.orderId ? ` (${esc(d.orderId)})` : ''}` : 'free, in the pool'}`);
     }
     if (down.length > 15) lines.push(`…and ${down.length - 15} more`);
-    lines.push('Nothing was changed: status and replacement are your decision. Admin → Proxies → Health Issues → No answer.');
+    lines.push('Nothing was changed: status and replacement are your decision. Admin → Proxies → No answer.');
   }
   if (back.length) {
     lines.push(`✅ ${back.length === 1 ? 'Answers' : 'Answer'} again: ${back.slice(0, 15).map(esc).join(', ')}${back.length > 15 ? '…' : ''}`);

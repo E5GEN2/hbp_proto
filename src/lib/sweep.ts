@@ -125,6 +125,7 @@ let running = false;
 // re-alerts once, which is the right bias.
 let lastErrorAlert: { signature: string; at: number } | null = null;
 let lastResetReminder: { ids: string[]; at: number } | null = null;
+let lastProbeAlert: { key: string; at: number } | null = null;
 
 export async function runSweep(): Promise<SweepResult> {
   const ranAt = new Date().toISOString();
@@ -875,6 +876,12 @@ export async function runSweep(): Promise<SweepResult> {
       await runProxyProbes('background');
       const lists = await probeAlertLists();
       if (lists.down.length || lists.back.length) {
+        // Telegram can deliver a message and still time out on our side: the
+        // same list is not sent again for 15 minutes.
+        const key = JSON.stringify([lists.down.map(d => d.id), lists.back]);
+        const now = Date.now();
+        if (lastProbeAlert && lastProbeAlert.key === key && now - lastProbeAlert.at < 15 * 60_000) { if (lists.stale.length) await markProbeAlerts([], lists.stale); return; }
+        lastProbeAlert = { key, at: now };
         if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back))) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
       } else if (lists.stale.length) await markProbeAlerts([], lists.stale);
     });
@@ -935,7 +942,7 @@ export function startSweepLoop() {
   setInterval(() => {
     if (answering || !answerWatch.on) return;
     answering = true;
-    runResetAnswerChecks()
+    runResetAnswerChecks(12_000)
       .catch(err => console.error('[sweep] answer check failed', err))
       .finally(() => { answering = false; });
   }, RESET_ANSWER_LOOP_MS);

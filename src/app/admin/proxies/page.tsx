@@ -1,7 +1,7 @@
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { RunHealthCheckButton } from '@/components/admin/HealthCheckButtons';
-import { noAnswer, NO_ANSWER_LABEL, PROBE_ALERT_FAILS } from '@/lib/probe-rules';
-import { answerWait, RESET_DONE, RESET_ANSWER_LATE_MS } from '@/lib/upstream/reset-rules';
+import { noAnswer, NO_ANSWER_LABEL, NO_ANSWER_WHERE } from '@/lib/probe-rules';
+import { answerWait, resetReturnsToPool, RESET_DONE, RESET_ANSWER_LATE_MS } from '@/lib/upstream/reset-rules';
 import Link from 'next/link';
 import { requireAdmin } from '@/lib/require-admin';
 import { notFound, redirect } from 'next/navigation';
@@ -12,8 +12,6 @@ import { Pagination } from '@/components/admin/Pagination';
 import { ProxiesBulkTable } from '@/components/admin/ProxiesBulkTable';
 import { PROXY_PAGE_SIZES, proxyPageSize } from '@/lib/proxy-bulk';
 
-
-const NO_ANSWER_WHERE = { upstreamResetPending: false, probeFails: { gte: PROBE_ALERT_FAILS } };
 
 export default async function AdminProxiesPage(props: { searchParams: Promise<Record<string, string | undefined>> }) {
   const searchParams = await props.searchParams;
@@ -158,7 +156,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
             { kind: 'select', name: 'region', label: 'Region: all', size: 'md', options: regions.map(r => ({ value: r, label: r })) },
             { kind: 'select', name: 'pool', label: 'Pool: all', size: 'lg', options: pools.map(p => ({ value: p, label: p })) },
           ]}
-          action={<>{!clientId && <RunHealthCheckButton />}<Link href="/admin/proxies/new" className="btn primary">+ Register proxy</Link></>}
+          action={<div style={{ display: 'flex', gap: 8, flexShrink: 0, marginLeft: 'auto' }}>{!clientId && <RunHealthCheckButton />}<Link href="/admin/proxies/new" className="btn primary">+ Register proxy</Link></div>}
         />
 
         <div className="panel">
@@ -190,7 +188,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
               modem: p.modem, trafficUsedMB: p.trafficUsedMB, uptime: p.uptime, status: p.status,
               registeredAt: p.registeredAt,
               resetPending: p.upstreamResetPending, resetFailed: p.upstreamResetPending && !!p.upstreamResetError,
-              resetAnswer: answerWait(p, nowMs), noAnswer: !p.upstreamResetPending && noAnswer(p),
+              resetAnswer: resetReturnsToPool(p) ? answerWait(p, nowMs) : 'none', noAnswer: noAnswer(p),
               histReleasedAt: hist?.releasedAt ?? null,
               histReason: hist ? (hist.reason ?? 'RELEASED') : null,
             };

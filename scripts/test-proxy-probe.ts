@@ -2,10 +2,10 @@
 // pure rules. No external host is called.
 import net from 'node:net';
 import http from 'node:http';
-import { probeProxy } from '../src/lib/proxy-probe';
+import { probeProxy, publicAddress, probeTargets } from '../src/lib/proxy-probe';
 import {
   nextProbeRun, probeColumns, noAnswer, formatProbeAlert, mapPool, probeSummary, probeClientText, asProbeFail,
-  PROBE_ALERT_FAILS,
+  PROBE_ALERT_FAILS, PROBE_ALERT_STATUSES, NO_ANSWER_WHERE,
 } from '../src/lib/probe-rules';
 import {
   answerWait, answerCheckDue, resetStepsDone, resetQueueWhere, RESET_DONE, RESET_SETTLE_MS, RESET_ANSWER_LATE_MS,
@@ -98,8 +98,9 @@ const listen = (s: net.Server) => new Promise<number>(r => s.listen(0, '127.0.0.
   // Production ignores the override (it would call the real services): only the selection is checked here.
   process.env.PROBE_TARGETS = `http://127.0.0.1:${tp}/`;
   const env = process.env as Record<string, string | undefined>; const prev = env.NODE_ENV; env.NODE_ENV = 'production';
-  const before = seen.length; r = await probeProxy(P, 1500); env.NODE_ENV = prev;
-  eq('production ignores PROBE_TARGETS: the requests name the two real services, port 443', [seen.slice(before).map(x => `${x.host}:${x.port}`), r.ok], [['api.ipify.org:443', 'checkip.amazonaws.com:443'], false]);
+  const before = seen.length; r = await probeProxy(P, 1500); const prodTargets = probeTargets().map(x => `${x.host}:${x.port}:${x.tls}`); env.NODE_ENV = prev;
+  eq('production ignores PROBE_TARGETS: only the two real services, over TLS', prodTargets, ['api.ipify.org:443:true', 'checkip.amazonaws.com:443:true']);
+  eq('production refuses a proxy row that points into the own network: no connection is opened', [seen.length - before, r.ok ? 'ok' : r.fail], [0, 'relay']);
   relay.close(); target.close(); dead.close();
 
   // ── Rules ─────────────────────────────────────────────────────────────────
@@ -110,7 +111,9 @@ const listen = (s: net.Server) => new Promise<number>(r => s.listen(0, '127.0.0.
   eq('a manual failure does not lengthen the run', nextProbeRun(2, false, 'manual'), { fails: 2, becameDown: false, recovered: false });
   eq('any success ends the run; recovered only past the threshold', [nextProbeRun(2, true, 'background'), nextProbeRun(3, true, 'manual')], [
     { fails: 0, becameDown: false, recovered: false }, { fails: 0, becameDown: false, recovered: true }]);
-  eq('noAnswer', [2, 3].map(f => noAnswer({ probeFails: f })), [false, true]);
+  eq('noAnswer: 3 failures, in service, not in a reset', [noAnswer({ probeFails: 2, status: 'ASSIGNED' }), noAnswer({ probeFails: 3, status: 'ASSIGNED' }), noAnswer({ probeFails: 3, status: 'AVAILABLE' }), noAnswer({ probeFails: 9, status: 'FAULTY' }), noAnswer({ probeFails: 9, status: 'AVAILABLE', upstreamResetPending: true })], [false, true, true, false, false]);
+  eq('the database filter says the same', NO_ANSWER_WHERE, { upstreamResetPending: false, probeFails: { gte: PROBE_ALERT_FAILS }, status: { in: [...PROBE_ALERT_STATUSES] } });
+  eq('public address rule', ['54.36.178.74', '2001:4860::1', '127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::1', 'fd12::1', 'fe80::1', '::ffff:10.0.0.1', '::ffff:8.8.8.8', 'relay.example', ''].map(publicAddress), [true, true, false, false, false, false, false, false, false, false, false, false, true, false, false]);
   const at = new Date('2026-12-26T10:00:00Z');
   eq('columns of a success', probeColumns({ ok: true, ms: 412, ip: '1.2.3.4' }, at, 5, 'background'), { probeAt: at, probeOk: true, probeMs: 412, probeFails: 0, probeIp: '1.2.3.4', probeError: null, probeOkAt: at });
   eq('columns of a failure keep the last IP and the last-answer time', probeColumns({ ok: false, ms: 14000, fail: 'tunnel' }, at, 1, 'background'), { probeAt: at, probeOk: false, probeMs: 14000, probeFails: 2, probeError: 'tunnel' });
@@ -118,7 +121,7 @@ const listen = (s: net.Server) => new Promise<number>(r => s.listen(0, '127.0.0.
   eq('client text: wrong credentials are named, the rest is one plain sentence', [/login and password/.test(probeClientText('auth')), probeClientText('tunnel') === probeClientText('relay')], [true, true]);
   eq('unknown stored error', [asProbeFail('tunnel'), asProbeFail('x'), asProbeFail(null)], ['tunnel', null, null]);
   const msg = formatProbeAlert([{ id: 'PXY-1', status: 'ASSIGNED', orderId: 'ORD-9' }, { id: 'PXY-<2>', status: 'AVAILABLE', orderId: null }], ['PXY-3']);
-  eq('alert names rented and free proxies, says nothing was changed, escapes HTML', [/2 proxies do not answer/.test(msg), /PXY-1 — rented \(ORD-9\)/.test(msg), /PXY-&lt;2&gt; — free, in the pool/.test(msg), /Nothing was changed/.test(msg), /Answers again: PXY-3/.test(msg)], [true, true, true, true, true]);
+  eq('alert names rented and free proxies, says nothing was changed, escapes HTML', [/2 proxies do not answer/.test(msg), /PXY-1 — rented \(ORD-9\)/.test(msg), /PXY-&lt;2&gt; — free, in the pool/.test(msg), /Nothing was changed/.test(msg), /Answers again: PXY-3/.test(msg), /Admin → Proxies → No answer\./.test(msg), /Health Issues|15 minutes/.test(msg)], [true, true, true, true, true, true, false]);
   eq('alert with recoveries only', formatProbeAlert([], ['PXY-1', 'PXY-2']), '✅ Answer again: PXY-1, PXY-2');
   eq('mapPool keeps order, limits concurrency, survives a throw', await (async () => { let live = 0, max = 0; const out = await mapPool([1, 2, 3, 4, 5], 2, async x => { live++; max = Math.max(max, live); await new Promise(r2 => setTimeout(r2, 5)); live--; if (x === 3) throw new Error('x'); return x * 2; }); return [out, max]; })(), [[2, 4, null, 8, 10], 2]);
 

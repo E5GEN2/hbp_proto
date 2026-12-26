@@ -20,13 +20,13 @@ export function MarkPaidModal({
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = useTransition();
-  const [source, setSource] = useState<'bank-transfer' | 'on-chain' | 'cash' | 'other'>('bank-transfer');
+  const [source, setSource] = useState<'bank-transfer' | 'on-chain' | 'cash' | 'other'>('on-chain');
   const [ref, setRef] = useState('');
   const [received, setReceived] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const isDeposit = depositInvoiced !== undefined;
 
-  useEffect(() => { if (!open) { setRef(''); setErr(null); setSource('bank-transfer'); setReceived(''); } }, [open]);
+  useEffect(() => { if (!open) { setRef(''); setErr(null); setSource('on-chain'); setReceived(''); } }, [open]);
 
   // What will be credited, as the admin types — the server re-checks the same
   // bounds (resolveDepositCredit) before any money moves.

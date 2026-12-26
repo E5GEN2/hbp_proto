@@ -59,7 +59,11 @@ export const markPaidAction = guarded(async function markPaidAction(paymentId: s
     const ord = await prisma.order.findUnique({ where: { id: pay.orderId }, select: { status: true, plan: { select: { promo: true } } } });
     const dead = pay.status === 'FAILED' || pay.status === 'CANCELLED' || pay.status === 'MANUAL_REVIEW';
     if (ord && ord.status !== 'NEW' && ord.status !== 'CANCELLED' && (dead || (ord.plan?.promo && pay.status === 'AWAITING'))) {
-      const r = await settleAwaitingPayment(paymentId, `MarkPaid by ${actor.name ?? actor.id}`, { resurrectFailed: true });
+      // The admin's source and reference go into the audit line of this route
+      // too (audit MON-05); the row's provider charge id is not touched.
+      const clean = (v?: string) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const proof = `${clean(source) ? ` · source=${clean(source)}` : ''}${clean(externalRef) ? ` · ref=${clean(externalRef)}` : ''}`;
+      const r = await settleAwaitingPayment(paymentId, `MarkPaid by ${actor.name ?? actor.id}${proof}`, { resurrectFailed: true });
       bust();
       return r;
     }

@@ -8,6 +8,7 @@
  * Keep the rules here — the API routes / server actions are just thin wrappers.
  */
 
+import { cancelLeavesRefundQuestion, markPaidExternalRef, newestReceived, partlyRefunded, refundCaseStillOpen, refundEndsNewOrder } from './refund-rules';
 import { credBusy } from './credential-rules';
 import { prisma } from './prisma';
 import { nextInvoiceId, nextOrderId, nextPaymentId, nextUserId, nextProxyIdBatch, nextAssignmentId } from './id';
@@ -110,7 +111,11 @@ export async function markPaymentPaid({
       const lockedStatus = cur[0]?.status;
       const deadCharge = lockedStatus === 'FAILED' || lockedStatus === 'CANCELLED' || lockedStatus === 'MANUAL_REVIEW';
       const liveOrder = pay.order && pay.order.status !== 'NEW' && pay.order.status !== 'CANCELLED';
-      if (lockedStatus !== pay.status || (deadCharge && liveOrder)) {
+      // The order too: a refund completed on another charge of this order
+      // locks every payment of it and can cancel a NEW order (MON-06). After
+      // our lock its result is committed, so a stale NEW here would revive it.
+      const freshOrd = await tx.order.findUnique({ where: { id: pay.orderId }, select: { status: true } });
+      if (lockedStatus !== pay.status || (deadCharge && liveOrder) || freshOrd?.status !== pay.order?.status) {
         throw new Error('This payment changed while you were confirming it — reload and try again.');
       }
     }
@@ -132,7 +137,9 @@ export async function markPaymentPaid({
     const flip = await tx.payment.updateMany({
       where: { id: paymentId, status: { in: ['AWAITING', 'PENDING', 'FAILED', 'MANUAL_REVIEW'] } },
       data: {
-        status: 'CONFIRMED', confirmedAt: now, source, externalRef,
+        // The typed reference never replaces the provider's charge id
+        // (audit MON-05): it is kept in the PAYMENT.CONFIRM log line below.
+        status: 'CONFIRMED', confirmedAt: now, source, externalRef: markPaidExternalRef(pay.externalRef, externalRef),
         // Part-paid deposit: the row now records what was really received, in
         // the SAME guarded write as the status flip — so Revenue, the client's
         // Billing row, the invoice and the ledger all carry one figure. The
@@ -467,6 +474,19 @@ export async function completeRefund({
       include: { order: true },
     });
     if (!pay) throw new Error('Payment not found');
+    // Payments of the order first, then the order row — the lock order of
+    // settle and cancel. The payment lock stops a settle or a Mark paid of
+    // another charge; the order lock stops a re-issued charge (repay updates
+    // the order in the transaction that inserts the charge, so it has either
+    // committed, and the charge is seen below, or it waits and backs off).
+    if (pay.orderId) {
+      await tx.$queryRaw`SELECT id FROM payments WHERE "orderId" = ${pay.orderId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${pay.orderId} FOR UPDATE`;
+      const cur = await tx.payment.findUnique({ where: { id: paymentId }, select: { status: true } });
+      if (cur?.status !== pay.status) throw new Error('This payment was just updated — reload to see its current state.');
+      const ord = await tx.order.findUnique({ where: { id: pay.orderId } });
+      if (ord) pay.order = ord;
+    }
     if (pay.status !== 'REFUND_IN_PROGRESS') {
       throw new Error(`Cannot complete a refund from status ${pay.status} — initiate it first.`);
     }
@@ -484,30 +504,41 @@ export async function completeRefund({
     if (flipped.count === 0) throw new Error('This payment was just updated — reload to see its current state.');
 
     // Completing the refund RESOLVES the refund-pending signal (Phase B
-    // finding B-4). Clear only when NO other reviewable payment remains on
-    // the order (renewals stack several payments).
-    if (pay.order && pay.order.exception === 'REFUND_PENDING') {
-      const reviewable = await tx.payment.count({
-        where: {
-          orderId: pay.order.id,
-          id: { not: paymentId },
-          status: { in: ['CONFIRMED', 'PAID', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'AWAITING', 'PENDING', 'MANUAL_REVIEW'] },
-        },
-      });
-      if (reviewable === 0) {
-        await tx.order.update({
-          where: { id: pay.order.id },
-          data: { exception: null, excInfo: null },
+    // finding B-4). The case stays open only while another payment of the
+    // order is itself under a refund request, a refund in progress or manual
+    // review, or a payment received after this one is still kept (audit
+    // MON-03). An EARLIER payment that is simply CONFIRMED is money that was
+    // received and kept — an earlier term of a renewed order — and must not
+    // keep the signal up and point the Refund button at itself.
+    let orderEnded = false;
+    if (pay.order) {
+      const others = await tx.payment.findMany({ where: { orderId: pay.order.id, id: { not: paymentId } }, select: { status: true, createdAt: true } });
+      if (pay.order.exception === 'REFUND_PENDING' && !refundCaseStillOpen(others, pay.createdAt)) {
+        await tx.order.update({ where: { id: pay.order.id }, data: { exception: null, excInfo: null } });
+      }
+      // A NEW order whose only money was just returned can never be paid by
+      // this charge again; with no other live charge it would stay "new,
+      // awaiting payment" and hold its seats until somebody noticed (audit
+      // MON-06). Guarded on NEW: an order that was activated meanwhile stays.
+      if (refundEndsNewOrder(pay.order.status, others)) {
+        const ended = await tx.order.updateMany({
+          where: { id: pay.order.id, status: 'NEW' },
+          data: { status: 'CANCELLED', paymentStatus: 'CANCELLED', cancelledAt: now, cancelledReason: 'Payment refunded', autoRenew: false, renewalBucket: null, customExpiresAt: null, exception: null, excInfo: null },
         });
+        orderEnded = ended.count === 1;
+        if (orderEnded) {
+          await log(tx, actor.id, 'ORDER.CANCEL', 'ORDER', pay.order.id,
+            `Cancelled: its payment ${paymentId} was refunded and no other payment is open · by ${actor.name ?? actor.id}`);
+        }
       }
     }
 
     await notify(tx, pay.clientId,
-      `Refund of ${money(refundAmount)} for ${pay.orderId ?? `deposit ${pay.id}`} has been sent`,
+      `Refund of ${money(refundAmount)} for ${pay.orderId ?? `deposit ${pay.id}`} has been sent${orderEnded ? ` · order ${pay.orderId} was cancelled` : ''}`,
       'SUCCESS', pay.orderId ? `/orders/${pay.orderId}` : '/billing');
     await log(tx, actor.id, 'PAYMENT.REFUND', 'PAYMENT', paymentId,
       `Refund completed ${money(refundAmount)} · proof=${proof.trim().slice(0, 120)} · actor=${actor.name ?? actor.id}`);
-    return { ok: true, refundAmount };
+    return { ok: true, refundAmount, orderEnded };
   });
 }
 
@@ -593,10 +624,16 @@ async function cancelOrderInTx(tx: Tx, { orderId, actor, reason, refund = 'revie
 
   const now = new Date();
   const wasPaid = ['PAID', 'CONFIRMED'].includes(ord.paymentStatus);
+  // The refund question is open only when the money of the present term is
+  // still with us (audit MON-03): a payment refunded before the cancel must
+  // not put the order back into refund review.
+  const pays = await tx.payment.findMany({ where: { orderId }, select: { status: true, createdAt: true, gross: true, refundedAmount: true } });
+  const refundOpen = cancelLeavesRefundQuestion(wasPaid, pays);
+  const lastPart = newestReceived(pays); const partRefund = !!lastPart && partlyRefunded(lastPart);
   // Keyed on INTENT, not on order.paymentStatus: a comp (FREE) or override
   // order can carry a CONFIRMED renewal payment under a refund request, so
   // REFUND_PENDING may sit on an order whose paymentStatus is not PAID/CONFIRMED.
-  const noRefund = refund === 'none' && (wasPaid || ord.exception === 'REFUND_PENDING');
+  const noRefund = refund === 'none' && (refundOpen || ord.exception === 'REFUND_PENDING');
 
   // Release every active assignment
   for (const a of ord.assignments) {
@@ -623,7 +660,10 @@ async function cancelOrderInTx(tx: Tx, { orderId, actor, reason, refund = 'revie
       // close the loop. Paid + no refund: the case is closed right here (waived
       // below) — no open signal survives a closed case. Unpaid: the charge dies
       // with the order — snapshot/feed must not keep showing "Awaiting".
-      exception: noRefund ? null : (wasPaid ? 'REFUND_PENDING' : ord.exception),
+      // Only the refund signal survives a cancel: a cancelled order has no
+      // provisioning or renewal duty left, and nothing would clear one.
+      exception: noRefund ? null : (refundOpen || ord.exception === 'REFUND_PENDING') ? 'REFUND_PENDING' : null,
+      ...(noRefund || refundOpen || ord.exception === 'REFUND_PENDING' ? {} : { excInfo: null }),
       ...(noRefund ? { excInfo: null } : {}),
       ...(wasPaid ? {} : { paymentStatus: 'CANCELLED' as const }),
     },
@@ -643,7 +683,7 @@ async function cancelOrderInTx(tx: Tx, { orderId, actor, reason, refund = 'revie
 
   await log(tx, actor.id, 'ORDER.CANCEL', 'ORDER', orderId,
     `Cancelled by ${actor.name ?? actor.id} · ${reason} · ${ord.assignments.length} ${ord.assignments.length === 1 ? 'proxy' : 'proxies'} released`
-    + (noRefund ? ' · no refund' : wasPaid ? ' · refund review queued' : ''));
+    + (noRefund ? ' · no refund' : refundOpen ? ` · refund review queued${partRefund ? ' (its last payment was refunded in part)' : ''}` : ord.exception === 'REFUND_PENDING' ? ' · refund review stays open' : wasPaid ? ' · its last payment was already refunded' : ''));
 
   // The cross-cutting option: identical resolution to closeWithoutRefund.
   if (noRefund) await waiveRefundInTx(tx, orderId, actor, reason);

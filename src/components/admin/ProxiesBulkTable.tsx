@@ -6,9 +6,12 @@ import { useToast } from '@/components/ui/Toast';
 import { ConfirmAction } from '@/components/ui/ConfirmAction';
 import { RELEASE_PROXY_COPY } from '@/lib/proxy-copy';
 import { fmtAdminStamp } from '@/lib/date';
+import { DATA_HELP, UPTIME_HELP, type StatsCell } from '@/lib/proxy-stats-rules';
 import { bulkProxyAction } from '@/lib/ui-actions/admin-actions';
 import { proxyBulkEligible, proxyBulkSummary, PROXY_BULK_DELETE_PHRASE, proxyBulkChunks, type ProxyBulkKind, type ProxyBulkResult } from '@/lib/proxy-bulk';
 import { ReplaceProxyModal } from './modals/ReplaceProxyModal';
+
+const TONE: Record<StatsCell['tone'], string | undefined> = { ok: undefined, none: undefined, warn: 'var(--warning)', bad: 'var(--danger)' };
 
 type Row = {
   id: string;
@@ -21,8 +24,8 @@ type Row = {
   username: string;
   password: string;
   modem: string;
-  trafficUsedMB: number;
-  uptime: number;
+  data30: StatsCell;
+  uptime30: StatsCell;
   status: string;
   registeredAt: Date;
   resetPending?: boolean;
@@ -214,8 +217,8 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
             <th className="col-text"><span className="th-label">Pool<span className="help-tip" data-tip="A named group of proxies a plan can draw from. Pools encode carrier + region + any segregation rules (e.g. clean IPs, premium tier).">i</span></span></th>
             <th className="col-text"><span className="th-label">Credentials<span className="help-tip" data-tip="Full connection credentials the customer uses: host:port:login:password.">i</span></span></th>
             <th className="col-text">Hardware ID</th>
-            <th className="col-num"><span className="th-label">Data 30D<span className="help-tip" data-tip="Aggregate egress traffic on this proxy over the last 30 days, in GB.">i</span></span></th>
-            <th className="col-num">Uptime 30d</th>
+            <th className="col-num"><span className="th-label">Data 30D<span className="help-tip" data-tip={DATA_HELP}>i</span></span></th>
+            <th className="col-num"><span className="th-label">Uptime 30D<span className="help-tip" data-tip={UPTIME_HELP}>i</span></span></th>
             <th className="col-date">{historyMode ? 'Released' : 'Registered'}</th>
             <th className="col-status">Status</th>
           </tr></thead>
@@ -223,7 +226,6 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
             {proxies.length === 0 ? (
               <tr><td colSpan={11}><div className="empty"><div className="empty-desc">No proxies match these filters.</div></div></td></tr>
             ) : proxies.map(p => {
-              const maint = p.status === 'MAINTENANCE';
               return (
                 <tr key={p.id} style={selected.has(p.id) ? { background: 'var(--accent-subtle)' } : undefined}>
                   {/* History is read-only: bulk actions target the proxy's LIVE
@@ -235,8 +237,9 @@ export function ProxiesBulkTable({ proxies, historyMode = false }: { proxies: Ro
                   <td className="col-text muted">{p.pool}</td>
                   <td className="col-text td-mono"><span className="cell-tip" data-tip={`${p.ip}:${p.port}:${p.username}:${p.password}`}>{p.ip}:{p.port}:{p.username}:{p.password}</span></td>
                   <td className="col-text td-mono"><span className="cell-tip" data-tip={p.modem}>{p.modem}</span></td>
-                  <td className="col-num">{maint ? '—' : `${(p.trafficUsedMB / 1024).toFixed(1)} GB`}</td>
-                  <td className="col-num">{maint ? '—' : `${p.uptime}%`}</td>
+                  {/* A bare data-tip always opens; .cell-tip opens only for clipped text. */}
+                  <td className="col-num"><span data-tip={p.data30.tip} style={{ color: TONE[p.data30.tone] }}>{p.data30.text}</span></td>
+                  <td className="col-num"><span data-tip={p.uptime30.tip} style={{ color: TONE[p.uptime30.tone] }}>{p.uptime30.text}</span></td>
                   <td className="col-date">{fmtAdminStamp(historyMode ? p.histReleasedAt : p.registeredAt)}</td>
                   <td className="col-status">{historyMode
                     ? (() => { const r = HIST_REASON[p.histReason ?? 'RELEASED'] ?? { label: cap((p.histReason ?? 'RELEASED').replace(/_/g, ' ')), chip: 'released' }; return <span className={`chip ${r.chip} cell-tip chip-clip`} data-tip={r.label}>{r.label}</span>; })()

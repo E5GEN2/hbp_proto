@@ -9,6 +9,8 @@ import { resetState, xgodoRef, xgodoLinkId, nextResetStep, RESET_STEPS, manualOp
 import { noAnswer, NO_ANSWER_LABEL, probeFailText, asProbeFail, PROBE_ALERT_FAILS } from '@/lib/probe-rules';
 import { HealthCheckButton } from '@/components/admin/HealthCheckButtons';
 import { xgodoConfigured } from '@/lib/upstream/xgodo';
+import { proxyStats30 } from '@/lib/proxy-stats';
+import { NO_STATS, dataCell, uptimeCell, DATA_HELP, UPTIME_HELP } from '@/lib/proxy-stats-rules';
 import { AddNoteToolbar } from '@/components/admin/toolbars/AddNoteToolbar';
 import { EntityNotesPanel } from '@/components/admin/EntityNotesPanel';
 import { EntityActivityWidget } from '@/components/admin/EntityActivityWidget';
@@ -32,7 +34,11 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
   if (!proxy) notFound();
 
   const active = proxy.assignments[0];
-  const dataGb = (proxy.trafficUsedMB / 1024).toFixed(1);
+  const statsNow = new Date();
+  const stats = (await proxyStats30([proxy.id], statsNow)).get(proxy.id) ?? NO_STATS;
+  const up30 = uptimeCell(stats, statsNow);
+  const data30 = dataCell(stats, statsNow);
+  const statTone = { ok: 'var(--success)', warn: 'var(--warning)', bad: 'var(--danger)', none: undefined } as const;
   const curlExample = `curl -x http://${proxy.ip}:${proxy.port} https://api.ipify.org`;
   const healthChip = proxy.health === 'HEALTHY' ? 'healthy' : 'faulty';
   // Credential reset at the provider after the last rental (lib/upstream).
@@ -138,10 +144,10 @@ export default async function AdminProxyDetail(props: { params: Promise<{ id: st
           </div>
         )}
 
-        {/* KPI strip — Uptime 30d · Data 30D · Last check (measured: the last test request through the proxy) */}
+        {/* KPI strip — Uptime 30D · Data 30D (measured: lib/proxy-stats) · Last check (measured: the last test request through the proxy) */}
         <div className="kpi-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)', marginTop: 16 }}>
-          <div className="mini-stat"><div className="mini-stat-label">Uptime 30d</div><div className="mini-stat-value" style={{ color: proxy.uptime >= 95 ? 'var(--success)' : 'var(--warning)' }}>{proxy.uptime}%</div></div>
-          <div className="mini-stat"><div className="mini-stat-label">Data 30D</div><div className="mini-stat-value">{dataGb} GB</div></div>
+          <div className="mini-stat"><div className="mini-stat-label">Uptime 30D <span className="help-tip" data-tip={UPTIME_HELP}>i</span></div><div className="mini-stat-value" style={{ color: statTone[up30.tone] }}>{up30.text}</div><div className="mini-stat-note">{up30.tip}</div></div>
+          <div className="mini-stat"><div className="mini-stat-label">Data 30D <span className="help-tip" data-tip={DATA_HELP}>i</span></div><div className="mini-stat-value" style={{ color: data30.tone === 'warn' ? 'var(--warning)' : undefined }}>{data30.text}</div><div className="mini-stat-note">{data30.tip}</div></div>
           <div className="mini-stat"><div className="mini-stat-label">Last check</div><div className="mini-stat-value" style={{ color: proxy.probeOk === true ? 'var(--success)' : proxy.probeOk === false ? 'var(--danger)' : undefined }}>{proxy.probeOk === true ? `${proxy.probeMs} ms` : proxy.probeOk === false ? 'No answer' : '—'}</div></div>
         </div>
 

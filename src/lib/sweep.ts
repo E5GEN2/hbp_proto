@@ -18,6 +18,7 @@ import { heldPastGrace } from './renewal-charge';
 import { releaseProxyRow } from './upstream/release';
 import { releasedProxyData } from './upstream/reset-rules';
 import { runUpstreamResets, runResetAnswerChecks, answerWatch } from './upstream/reset';
+import { runTrafficSync } from './proxy-traffic';
 import { runProxyProbes, probeAlertLists, markProbeAlerts } from './proxy-health';
 import { formatProbeAlert } from './probe-rules';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, shouldRemindResets, formatResetReminder, type SweepError } from './sweep-guard';
@@ -885,6 +886,13 @@ export async function runSweep(): Promise<SweepResult> {
         if (await sendAdminTelegram(formatProbeAlert(lists.down, lists.back))) await markProbeAlerts(lists.down.map(d => d.id), [...lists.back, ...lists.stale]);
       } else if (lists.stale.length) await markProbeAlerts([], lists.stale);
     });
+
+    // ── 10. Traffic per proxy and day ("Data 30D") ──────────────────────────
+    //   Read from the provider, one phone at a time, about once an hour per
+    //   proxy (lib/proxy-traffic). A statistic only: a failed read is kept on
+    //   the proxy and shown next to the number; it is not an error of the
+    //   run and sends no alert.
+    await guard('10 proxy traffic', null, async () => { await runTrafficSync(); });
 
     return {
       ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts, upstreamResets,

@@ -531,6 +531,18 @@ model Proxy {
   probeAlertedAt DateTime?
   probeDays      ProxyProbeDay[]
 
+  // "Data 30D": traffic per day as the provider reports it for the phone
+  // behind the proxy (lib/proxy-traffic). `trafficSyncedAt` = the last good
+  // read; `trafficBackfilledAt` = the full 30-day window was read once;
+  // `trafficTriedAt` = the last attempt, good or not; `trafficError` = why
+  // the last attempt failed (null after a good one).
+  trafficSyncedAt     DateTime?
+  trafficBackfilledAt DateTime?
+  trafficTriedAt      DateTime?
+  trafficError        String?
+  trafficDeviceId     String? // the phone the stored days were read from
+  trafficDays         ProxyTrafficDay[]
+
   assignments       Assignment[]
   whitelist         ProxyWhitelist[]
 
@@ -553,6 +565,21 @@ model ProxyProbeDay {
   @@id([proxyId, day])
   @@index([day])
   @@map("proxy_probe_days")
+}
+
+// Traffic per proxy and day (UTC), read from the provider: the raw data for
+// "Data 30D". A row is overwritten by every later read of the same day.
+model ProxyTrafficDay {
+  proxyId   String
+  day       DateTime @db.Date
+  bytesIn   BigInt   @default(0)
+  bytesOut  BigInt   @default(0)
+  updatedAt DateTime @updatedAt
+  proxy     Proxy    @relation(fields: [proxyId], references: [id], onDelete: Cascade)
+
+  @@id([proxyId, day])
+  @@index([day])
+  @@map("proxy_traffic_days")
 }
 
 enum AssignmentReason {

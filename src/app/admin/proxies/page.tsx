@@ -11,6 +11,8 @@ import { FilterBar } from '@/components/admin/FilterBar';
 import { Pagination } from '@/components/admin/Pagination';
 import { ProxiesBulkTable } from '@/components/admin/ProxiesBulkTable';
 import { PROXY_PAGE_SIZES, proxyPageSize } from '@/lib/proxy-bulk';
+import { proxyStats30 } from '@/lib/proxy-stats';
+import { NO_STATS, dataCell, uptimeCell } from '@/lib/proxy-stats-rules';
 
 
 export default async function AdminProxiesPage(props: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -96,6 +98,9 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
     clientId ? prisma.proxy.count({ where: { AND: [baseWhere, historyScope] } }) : Promise.resolve(0),
     prisma.catalogItem.findMany({ where: { kind: { in: ['CARRIER', 'REGION', 'POOL'] } } }),
   ]);
+  // Data 30D and Uptime 30D of the rows on this page (stored day rows).
+  const statsNow = new Date(nowMs);
+  const stats = await proxyStats30(proxies.map(p => p.id), statsNow);
   // A failed reset, or a queue that cannot move because the server has no API token.
   const resetWarn = resetStuck > 0 || (resetQueue > 0 && !xgodoConfigured());
   const carriers = catalogItems.filter(c => c.kind === 'CARRIER').map(c => c.value);
@@ -185,7 +190,7 @@ export default async function AdminProxiesPage(props: { searchParams: Promise<Re
               currentOrderId: hist?.orderId ?? p.currentOrderId,
               carrier: p.carrier, region: p.region, pool: p.pool,
               ip: p.ip, port: p.port, username: p.username, password: p.password,
-              modem: p.modem, trafficUsedMB: p.trafficUsedMB, uptime: p.uptime, status: p.status,
+              modem: p.modem, data30: dataCell(stats.get(p.id) ?? NO_STATS, statsNow), uptime30: uptimeCell(stats.get(p.id) ?? NO_STATS, statsNow), status: p.status,
               registeredAt: p.registeredAt,
               resetPending: p.upstreamResetPending, resetFailed: p.upstreamResetPending && !!p.upstreamResetError,
               resetAnswer: resetReturnsToPool(p) ? answerShown(p, nowMs) : 'none', noAnswer: noAnswer(p),

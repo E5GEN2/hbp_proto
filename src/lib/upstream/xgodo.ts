@@ -158,6 +158,13 @@ export async function listWhitelist(connectionId: string): Promise<string[]> {
   return (j.ips ?? []).filter((x): x is string => typeof x === 'string');
 }
 
+/** Adds one address to the connection's list. Repeating it is safe (the
+ *  provider only updates the label). On a login+password connection the
+ *  first entry makes the proxy refuse every address that is not listed. */
+export async function addWhitelist(connectionId: string, pattern: string, label: string): Promise<void> {
+  await call('/devices/connections/whitelist/add', { connection_id: connectionId, pattern, label }, { voidAnswer: true });
+}
+
 export async function removeWhitelist(connectionId: string, pattern: string): Promise<void> {
   await call('/devices/connections/whitelist/remove', { connection_id: connectionId, pattern }, { voidAnswer: true });
 }

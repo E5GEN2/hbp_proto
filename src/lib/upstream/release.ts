@@ -23,7 +23,7 @@ export async function upstreamResetOnInTx(tx: Tx): Promise<boolean> {
 /** Releases a proxy from its client.
  *  - Always: the client's allowed IPs and label leave with the client.
  *  - Switch OFF: writes `offData` — exactly what this path wrote before.
- *  - Switch ON: parks the proxy as RELEASED with the credential reset pending.
+ *  - Switch ON, or the client had an IP whitelist: parks the proxy as RELEASED with the credential reset pending.
  *    `toPool` = it returns to the pool by itself when the reset is done
  *    (cancel, end, expiry); false = it stays released for the admin (replace,
  *    faulty, manual release). `health` is set only where the path set it. */
@@ -32,8 +32,12 @@ export async function releaseProxyRow(tx: Tx, proxyId: string, now: Date, o: {
   offData: Prisma.ProxyUncheckedUpdateInput;
   health?: 'HEALTHY';
 }): Promise<{ resetPending: boolean }> {
-  await tx.proxyWhitelist.deleteMany({ where: { proxyId } });
-  const on = await upstreamResetOnInTx(tx);
+  // The client's list is enforced at the provider. With the switch off the
+  // proxy would return to the pool with that list still there and refuse the
+  // next client: a proxy that had a list always goes through the reset,
+  // which removes it at the provider before the proxy is sold again.
+  const listed = await tx.proxyWhitelist.deleteMany({ where: { proxyId } });
+  const on = listed.count > 0 || await upstreamResetOnInTx(tx);
   const cur = on ? await tx.proxy.findUnique({ where: { id: proxyId }, select: { password: true } }) : null;
   const data: Prisma.ProxyUncheckedUpdateInput = on
     ? { ...releasedProxyData(now, true, o.toPool, cur ? passwordHash(cur.password, proxyId) : null)!, ...(o.health ? { health: o.health } : {}), label: null }

@@ -18,7 +18,7 @@ async function record(p: TargetRow, r: ProbeResult, source: ProbeSource): Promis
   const w = await prisma.proxy.updateMany({
     // Not while a credential reset is open: its password is changing, and
     // the reset keeps its own test results in these columns.
-    where: { id: p.id, ip: p.ip, port: p.port, username: p.username, password: p.password, probeFails: p.probeFails, upstreamResetPending: false },
+    where: { id: p.id, ip: p.ip, port: p.port, username: p.username, password: p.password, probeFails: p.probeFails, upstreamResetPending: false, whitelist: { none: {} } },
     data: probeColumns(r, at, p.probeFails, source),
   });
   if (w.count === 0) return false;
@@ -53,7 +53,10 @@ export async function checkProxy(proxyId: string): Promise<{ result: ProbeResult
 
 /** A proxy whose credentials are being reset is left alone: its password is
  *  changing, and the reset runs its own test before the proxy is sold. */
-const NOT_IN_RESET = { upstreamResetPending: false } as const;
+// Nor a proxy with a client IP whitelist: the provider refuses every address
+// that is not on the list, the portal's servers included. No check is sent
+// and none is counted, so the whitelist never looks like an outage.
+const NOT_IN_RESET = { upstreamResetPending: false, whitelist: { none: {} } } as const;
 
 export type ProbeRun = { checked: number; ok: number; failed: string[]; left: number };
 

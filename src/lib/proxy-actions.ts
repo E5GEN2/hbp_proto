@@ -6,7 +6,8 @@ import { revalidatePath } from 'next/cache';
 import { getServerSession } from 'next-auth';
 import { authOptions } from './auth';
 import { prisma } from './prisma';
-import { normalizeIpOrCidr } from './ip';
+import { addClientWhitelistIp, removeClientWhitelistIp } from './proxy-whitelist';
+import { WHITELIST_COPY } from './whitelist-rules';
 import { hitRateLimit, peekRateLimit, recordHit } from './rate-limit';
 import { checkProxy } from './proxy-health';
 import { probeSummary, probeClientText } from './probe-rules';
@@ -28,45 +29,27 @@ async function ensureOwnership(proxyId: string, userId: string) {
   return a;
 }
 
+// Whitelist: every change is applied at the provider first (lib/proxy-whitelist).
+// A ceiling per account: each change is a call to the provider.
+function whitelistPace(userId: string) {
+  const wait = hitRateLimit(`wl:user:${userId}`, 40, 10 * 60_000);
+  if (wait) throw new Error(`Too many whitelist changes. Try again in ${Math.ceil(wait / 60)} min.`);
+}
+
 export const addWhitelistIpAction = guarded(async function addWhitelistIpAction(proxyId: string, ip: string) {
   const userId = await getClientUserId();
-  await ensureOwnership(proxyId, userId);
-  // Strict IPv4/IPv6/CIDR with canonicalization (P2-4) — the old regex
-  // accepted 999.999.999.999, and without a canonical form the string
-  // unique(proxyId, ip) let one IPv6 address in as several spellings.
-  const parsed = normalizeIpOrCidr(ip);
-  if (!parsed.ok) throw new Error(parsed.error);
-  const value = parsed.value;
-  // Duplicate check BEFORE the cap check — at 5/5 a re-add of an existing IP
-  // must say "already whitelisted", not push the user to remove an entry.
-  const dupe = await prisma.proxyWhitelist.findUnique({ where: { proxyId_ip: { proxyId, ip: value } } });
-  if (dupe) throw new Error(`${value} is already whitelisted`);
-  const count = await prisma.proxyWhitelist.count({ where: { proxyId } });
-  if (count >= 5) throw new Error('Whitelist cap (5) reached. Remove one first.');
-  try {
-    await prisma.proxyWhitelist.create({ data: { proxyId, ip: value, addedBy: userId } });
-  } catch (e: any) {
-    if (e?.code === 'P2002') throw new Error(`${value} is already whitelisted`); // race with a concurrent add
-    throw e;
-  }
-  await prisma.log.create({
-    data: { actorId: userId, action: 'PROXY.WHITELIST_ADD', objectType: 'PROXY', objectId: proxyId, detail: `Client added ${value}` },
-  });
+  whitelistPace(userId);
+  const r = await addClientWhitelistIp(String(proxyId), userId, String(ip));
   revalidatePath(`/proxies/${proxyId}`);
-  return { ok: true, ip: value }; // canonical stored form — the toast shows it
+  return { ok: true, ip: r.ip, first: r.first }; // canonical stored form — the toast shows it
 });
 
 export const removeWhitelistIpAction = guarded(async function removeWhitelistIpAction(proxyId: string, ip: string) {
   const userId = await getClientUserId();
-  await ensureOwnership(proxyId, userId);
-  // Exact-string delete on purpose — it keeps any legacy-format row removable.
-  const r = await prisma.proxyWhitelist.deleteMany({ where: { proxyId, ip } });
-  if (r.count === 0) throw new Error('That IP is not in the whitelist'); // stale tab / already removed
-  await prisma.log.create({
-    data: { actorId: userId, action: 'PROXY.WHITELIST_REMOVE', objectType: 'PROXY', objectId: proxyId, detail: `Client removed ${ip.slice(0, 64)}` },
-  });
+  whitelistPace(userId);
+  const r = await removeClientWhitelistIp(String(proxyId), userId, String(ip));
   revalidatePath(`/proxies/${proxyId}`);
-  return { ok: true };
+  return { ok: true, last: r.last };
 });
 
 export const updateAutoRotateAction = guarded(async function updateAutoRotateAction(proxyId: string, minutes: number) {
@@ -118,6 +101,7 @@ export const checkProxyAction = guarded(async function checkProxyAction(proxyId:
     select: { id: true },
   });
   if (!a) throw new Error('Forbidden');
+  if (await prisma.proxyWhitelist.count({ where: { proxyId: id } })) throw new Error(WHITELIST_COPY.checkOff);
   // Once a minute per proxy, and a ceiling per account: every check is a
   // real connection through the phone.
   const busy = peekRateLimit(`probe:user:${userId}`, 10, 10 * 60_000);

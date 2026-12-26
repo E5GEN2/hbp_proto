@@ -19,6 +19,7 @@ import { releaseProxyRow } from './upstream/release';
 import { releasedProxyData } from './upstream/reset-rules';
 import { runUpstreamResets, runResetAnswerChecks, answerWatch } from './upstream/reset';
 import { runTrafficSync } from './proxy-traffic';
+import { reconcileWhitelists } from './proxy-whitelist';
 import { runProxyProbes, probeAlertLists, markProbeAlerts } from './proxy-health';
 import { formatProbeAlert } from './probe-rules';
 import { errorMessage, errorSignature, shouldAlert, formatSweepAlert, shouldRemindResets, formatResetReminder, type SweepError } from './sweep-guard';
@@ -893,6 +894,18 @@ export async function runSweep(): Promise<SweepResult> {
     //   the proxy and shown next to the number; it is not an error of the
     //   run and sends no alert.
     await guard('10 proxy traffic', null, async () => { await runTrafficSync(); });
+
+    // ── 11. Client IP whitelists at the provider ────────────────────────────
+    //   The provider's list of a rented proxy must equal the portal's, and a
+    //   free proxy must have none (lib/proxy-whitelist). One cheap read per
+    //   run; a list is touched only where its size differs. A proxy whose
+    //   list could not be corrected is an error of the run: until it is
+    //   corrected a client is less protected than the portal says, or a free
+    //   proxy refuses its next client.
+    await guard('11 whitelist sync', null, async () => {
+      const w = await reconcileWhitelists();
+      for (const id of w.failed) errors.push({ step: '11 whitelist sync', id, message: 'the whitelist at Xgodo differs from the portal and could not be corrected' });
+    });
 
     return {
       ranAt, expired, released, reminders, bucketUpdates, timedOutPayments, cancelledOrders, autoRenewed, autoRenewFailed, backfilled, reconciled, dutiesCleared, purgedAccounts, upstreamResets,

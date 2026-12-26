@@ -4,36 +4,43 @@ import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { addWhitelistIpAction, removeWhitelistIpAction } from '@/lib/ui-actions/proxy-actions';
+import { WHITELIST_MAX, WHITELIST_COPY } from '@/lib/whitelist-rules';
 
+/** The client's IP whitelist of one proxy. Every change is applied at the
+ *  provider before it is shown here. `myIp` = the address this page was
+ *  opened from, when it is one the list can hold. `available` = the proxy's
+ *  provider supports the list. */
 export function WhitelistPanel({
-  proxyId, entries,
-}: { proxyId: string; entries: { id: number; ip: string }[] }) {
+  proxyId, entries, myIp, available,
+}: { proxyId: string; entries: { id: number; ip: string }[]; myIp: string | null; available: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [ip, setIp] = useState('');
   const [pending, start] = useTransition();
-  const full = entries.length >= 5;
+  const full = entries.length >= WHITELIST_MAX;
+  const on = entries.length > 0;
+  const mineListed = !!myIp && entries.some(e => e.ip === myIp);
 
   function add() {
     start(async () => {
       try {
         const r = await addWhitelistIpAction(proxyId, ip);
-        toast('IP saved', r.ip ?? ip, 'success'); // canonical stored form
+        toast('IP added', r.first ? `${r.ip} · this proxy now works only from the listed addresses` : r.ip, 'success');
         setOpen(false);
         setIp('');
         router.refresh();
-      } catch (e: any) { toast('Failed', e.message, 'danger'); }
+      } catch (e) { toast('Not added', (e as Error).message, 'danger'); }
     });
   }
 
   function remove(addr: string) {
     start(async () => {
       try {
-        await removeWhitelistIpAction(proxyId, addr);
-        toast('IP removed', addr, 'success');
+        const r = await removeWhitelistIpAction(proxyId, addr);
+        toast('IP removed', r.last ? `${addr} · the list is empty: the proxy accepts any address with its password again` : addr, 'success');
         router.refresh();
-      } catch (e: any) { toast('Failed', e.message, 'danger'); }
+      } catch (e) { toast('Not removed', (e as Error).message, 'danger'); }
     });
   }
 
@@ -41,28 +48,25 @@ export function WhitelistPanel({
     <div className="panel">
       <div className="panel-header">
         <span className="panel-title">
-          Whitelist <span className="mono" style={{ marginLeft: 6, color: 'var(--muted)' }}>{entries.length}/5</span>
-          <span className="chip muted" style={{ marginLeft: 8, verticalAlign: 'middle' }}>Not enforced yet</span>
+          IP whitelist <span className="mono" style={{ marginLeft: 6, color: 'var(--muted)' }}>{entries.length}/{WHITELIST_MAX}</span>
+          {available && <span className={`chip ${on ? 'success' : 'muted'}`} style={{ marginLeft: 8, verticalAlign: 'middle' }}>{on ? 'On' : 'Off'}</span>}
         </span>
-        {!full && <button className="panel-action" onClick={() => setOpen(true)}>+ Add IP</button>}
+        {available && !full && <button className="panel-action" onClick={() => setOpen(true)}>+ Add IP</button>}
       </div>
-      {/* Honest interim (owner decision 2026-09-06): the list is stored and
-          audited, but nothing enforces it at the proxy yet — say so where a
-          client would otherwise assume protection. */}
       <div className="t-note" style={{ padding: '10px 20px 0' }}>
-        Saved, not enforced yet — this proxy still accepts any IP with its login and password. Enforcement is on the roadmap.
+        {!available ? WHITELIST_COPY.notAvailable : on ? WHITELIST_COPY.on : WHITELIST_COPY.off}
       </div>
       {entries.length === 0 ? (
         <div className="empty" style={{ padding: '24px 20px' }}>
-          <div className="empty-desc">No whitelisted IPs. Up to 5 allowed.</div>
+          <div className="empty-desc">No IP addresses listed. Up to {WHITELIST_MAX}.</div>
         </div>
       ) : (
         <div className="whitelist-list">
           {entries.map(e => (
             <div key={e.id} className="whitelist-row">
               <span className="widget-dot success" />
-              <span className="whitelist-ip">{e.ip}</span>
-              <button className="row-icon-btn danger" disabled={pending} title="Remove" onClick={() => remove(e.ip)}>
+              <span className="whitelist-ip">{e.ip}{e.ip === myIp ? <span className="muted" style={{ marginLeft: 8 }}>this device</span> : null}</span>
+              <button className="row-icon-btn danger" disabled={pending || !available} title="Remove" onClick={() => remove(e.ip)}>
                 <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
               </button>
             </div>
@@ -70,17 +74,24 @@ export function WhitelistPanel({
         </div>
       )}
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Add whitelist IP"
+      <Modal open={open} onClose={() => setOpen(false)} title="Add IP to the whitelist"
         footer={<>
           <button className="btn" onClick={() => setOpen(false)} disabled={pending}>Cancel</button>
-          <button className="btn primary" onClick={add} disabled={pending || !ip}>{pending ? '…' : 'Add IP'}</button>
+          <button className="btn primary" onClick={add} disabled={pending || !ip.trim()}>{pending ? 'Adding…' : 'Add IP'}</button>
         </>}
       >
         <div className="t-note" style={{ marginBottom: 10 }}>
-          Not enforced yet: the list is saved for when IP allowlisting goes live. Until then this proxy accepts any IP with its login and password.
+          {on ? WHITELIST_COPY.on : WHITELIST_COPY.first}
         </div>
-        <label className="form-label">IP address (IPv4 / IPv6, optional /CIDR)</label>
-        <input className="form-input mono" value={ip} onChange={e => setIp(e.target.value)} placeholder="203.0.113.42 or 2001:db8::/32" autoFocus />
+        <label className="form-label">Public IPv4 address</label>
+        <input className="form-input mono" value={ip} onChange={e => setIp(e.target.value)} placeholder="8.8.8.8" autoFocus
+          onKeyDown={e => { if (e.key === 'Enter' && ip.trim() && !pending) add(); }} />
+        {myIp && !mineListed && (
+          <div className="t-note" style={{ marginTop: 10 }}>
+            This page is open from <span className="mono">{myIp}</span>.{' '}
+            <button type="button" className="panel-action" style={{ padding: 0 }} onClick={() => setIp(myIp)}>Use this address</button>
+          </div>
+        )}
       </Modal>
     </div>
   );

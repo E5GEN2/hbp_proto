@@ -8,6 +8,10 @@ import { ClientTopbar } from '@/components/client/Topbar';
 import { ClientProxyHeaderActions } from '@/components/client/ProxyDetailActions';
 import { CredentialsBlock } from '@/components/client/CredentialsBlock';
 import { WhitelistPanel } from '@/components/client/WhitelistPanel';
+import { headers } from 'next/headers';
+import { suggestedIp, WHITELIST_COPY } from '@/lib/whitelist-rules';
+import { xgodoRef } from '@/lib/upstream/reset-rules';
+import { xgodoConfigured } from '@/lib/upstream/xgodo';
 import { RotationUrlPanel } from '@/components/client/RotationUrlPanel';
 import { ProxyLabelEdit } from '@/components/client/ProxyLabelEdit';
 import { ConnectionCheck } from '@/components/client/ConnectionCheck';
@@ -34,6 +38,11 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
   if (!myAssignment || myAssignment.order.clientId !== session!.user.id) notFound();
   const me = await prisma.user.findUnique({ where: { id: session!.user.id } });
   const exp = expiryInfo(myAssignment.order.expiresAt, Date.now());
+  // The address this page was opened from (first x-forwarded-for hop, the
+  // same contract as clientIp() in rate-limit.ts): offered in the whitelist form.
+  const myIp = suggestedIp((await headers()).get('x-forwarded-for'));
+  const whitelistAvailable = !!xgodoRef(proxy) && xgodoConfigured() && !proxy.upstreamResetPending;
+  const whitelistOn = proxy.whitelist.length > 0;
 
   return (
     <>
@@ -69,7 +78,7 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
                 carrier: proxy.carrier, region: proxy.region,
               }]} />
               <RotationUrlPanel rotationUrl={proxy.rotationUrl} />
-              <WhitelistPanel proxyId={proxy.id} entries={proxy.whitelist.map(w => ({ id: w.id, ip: w.ip }))} />
+              <WhitelistPanel proxyId={proxy.id} entries={proxy.whitelist.map(w => ({ id: w.id, ip: w.ip }))} myIp={myIp} available={whitelistAvailable} />
             </div>
 
             <div className="grid-right">
@@ -93,7 +102,7 @@ export default async function ClientProxyDetail(props: { params: Promise<{ id: s
               {/* The last test request through this proxy, whoever started it
                   (the client here, or the system's background run). No
                   response time for clients (owner decision 2026-12-26). */}
-              <ConnectionCheck proxyId={proxy.id} last={proxy.probeAt && proxy.probeOk !== null ? {
+              <ConnectionCheck proxyId={proxy.id} blocked={whitelistOn ? WHITELIST_COPY.checkOff : null} last={whitelistOn ? null : proxy.probeAt && proxy.probeOk !== null ? {
                 ok: proxy.probeOk, ip: proxy.probeOk ? proxy.probeIp : null, checkedAt: fmtAdminStamp(proxy.probeAt),
                 note: proxy.probeOk ? null : probeClientText(asProbeFail(proxy.probeError) ?? 'timeout'),
               } : null} />
